@@ -9,6 +9,7 @@ import {
   recomputeBuildWithCalcConfig,
   rerollBuildItem,
   rerollBuildSupportGem,
+  rerollBuildTree,
   type GeneratedBuild,
 } from './lib/generator.ts';
 import {
@@ -385,6 +386,7 @@ async function main() {
   let editingSavedId: string | null = null;
   const itemRerollCounts = new Map<number, number>();
   const supportRerollCounts = new Map<string, number>();
+  let treeRerollCount = 0;
   let calcConfig: CalcConfig = { ...DEFAULT_CALC_CONFIG };
   let calcsPopoverOpen = false;
   let drawerOpen = false;
@@ -637,10 +639,28 @@ async function main() {
     if (ws) ws.scrollTop = prevScroll;
   }
 
+  async function handleRerollTree(triggerBtn?: HTMLButtonElement | null) {
+    if (!currentBuild) return;
+    treeRerollCount += 1;
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const next = await rerollBuildTree(
+        data,
+        currentBuild,
+        `${currentBuild.archetype.options.seed}|tree|reroll-${treeRerollCount}`,
+        calcConfig,
+      );
+      applyBuildToUi(next, { preserveScroll: true });
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
   async function regenerate() {
     seedInput.value = options.seed;
     itemRerollCounts.clear();
     supportRerollCounts.clear();
+    treeRerollCount = 0;
     const snapshot: BuildOptions = {
       ...options,
       targets: options.targets ? { ...options.targets } : undefined,
@@ -952,7 +972,10 @@ async function main() {
               <h3>Keystones &amp; Notables</h3>
               <p class="card-sub">${b.tree.summary.masteries.length} masteries · ${b.tree.jewelSockets.length} jewel sockets</p>
             </div>
-            <button type="button" class="btn btn-sm card-jump-btn" data-jump="tree" title="Inspect Tree" aria-label="Inspect Tree"><span class="btn-label">Inspect</span>${svgIcon(ICONS.arrowRight, 'btn-icon')}</button>
+            <div class="card-head-actions">
+              <button type="button" class="gear-reroll-btn" data-reroll-tree title="Reroll passive tree for this build" aria-label="Reroll passive tree">${svgIcon(ICONS.reroll)}</button>
+              <button type="button" class="btn btn-sm card-jump-btn" data-jump="tree" title="Inspect Tree" aria-label="Inspect Tree"><span class="btn-label">Inspect</span>${svgIcon(ICONS.arrowRight, 'btn-icon')}</button>
+            </div>
           </div>
           <div class="pill-list">
             ${keystoneNodes.map(({ id, node }) => `<span class="pill pill-hover pill-accent" tabindex="0" data-hover-node="${id}">${esc(node.n)}</span>`).join('')}
@@ -1013,6 +1036,13 @@ async function main() {
 
     const sideEl = document.getElementById('tree-side')!;
     sideEl.innerHTML = `
+      <div class="tree-side-head">
+        <div>
+          <div class="tree-side-title">Passive Tree</div>
+          <div class="card-sub">${b.tree.pointsUsed}/${b.tree.pointsBudget} pts · ${s.masteries.length} masteries</div>
+        </div>
+        <button type="button" class="btn btn-sm tree-reroll-btn" data-reroll-tree title="Reroll passive tree for this build" aria-label="Reroll passive tree">${svgIcon(ICONS.reroll, 'btn-icon')}<span>Reroll Tree</span></button>
+      </div>
       <div>
         <h3>Ascendancy (${esc(b.archetype.ascendancy.name)})</h3>
         <div class="pill-list">
@@ -1154,6 +1184,7 @@ async function main() {
     const jewels = b.gear.items.filter((it) => it.jewelNodeId !== undefined);
     const clusterJewels = jewels.filter((j) => j.base.subType === 'Cluster');
     const baseJewels = jewels.filter((j) => j.base.subType !== 'Cluster');
+    const abyssJewels = b.gear.items.filter((it) => it.abyssalParentSlot !== undefined);
 
     document.getElementById('view-gear')!.innerHTML = `
       <div class="gear-layout">
@@ -1183,7 +1214,7 @@ async function main() {
           </div>
         </div>
 
-        ${clusterJewels.length > 0 || baseJewels.length > 0 ? `
+        ${clusterJewels.length > 0 || abyssJewels.length > 0 || baseJewels.length > 0 ? `
           <div class="bento-card gear-jewels-panel">
             ${clusterJewels.length > 0 ? `
               <div class="gear-jewel-group">
@@ -1195,6 +1226,19 @@ async function main() {
                 </div>
                 <div class="gear-jewels-grid">
                   ${clusterJewels.map((j) => renderGearCard(j, `Cluster #${j.jewelNodeId}`)).join('')}
+                </div>
+              </div>
+            ` : ''}
+            ${abyssJewels.length > 0 ? `
+              <div class="gear-jewel-group">
+                <div class="card-head gear-section-head">
+                  <div>
+                    <h3>Abyss Jewels</h3>
+                    <p class="card-sub">${abyssJewels.length} abyss jewel${abyssJewels.length === 1 ? '' : 's'} socketed in gear</p>
+                  </div>
+                </div>
+                <div class="gear-jewels-grid">
+                  ${abyssJewels.map((j) => renderGearCard(j, `${j.abyssalParentSlot} · Abyssal #${j.abyssalSocketIndex}`)).join('')}
                 </div>
               </div>
             ` : ''}
@@ -1525,6 +1569,12 @@ async function main() {
   });
   viewDashEl.addEventListener('click', async (e) => {
     const t = e.target as HTMLElement;
+    const rerollTreeBtn = t.closest<HTMLButtonElement>('[data-reroll-tree]');
+    if (rerollTreeBtn) {
+      e.stopPropagation();
+      await handleRerollTree(rerollTreeBtn);
+      return;
+    }
     if (t.closest('#calcs-close-btn')) {
       setCalcsOpen(false);
       return;
@@ -1649,8 +1699,14 @@ async function main() {
     if (gi) openWikiInNewTab(getPoeWikiGemUrl(gi.gem));
   });
 
-  document.getElementById('tree-side')!.addEventListener('click', (e) => {
-    const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-node-id]');
+  document.getElementById('tree-side')!.addEventListener('click', async (e) => {
+    const target = e.target as HTMLElement;
+    const rerollBtn = target.closest<HTMLButtonElement>('[data-reroll-tree]');
+    if (rerollBtn) {
+      await handleRerollTree(rerollBtn);
+      return;
+    }
+    const btn = target.closest<HTMLElement>('[data-node-id]');
     if (!btn) return;
     const nodeId = Number(btn.dataset.nodeId);
     document.querySelectorAll('#tree-side [data-node-id].is-focused').forEach((el) => el.classList.remove('is-focused'));

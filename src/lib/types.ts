@@ -204,7 +204,7 @@ export interface GameData {
   tree: TreeData;
   gems: GemData[];
   bases: Record<string, BaseData>;
-  mods: { item: ModData[]; flask: ModData[]; jewel: ModData[] };
+  mods: { item: ModData[]; flask: ModData[]; jewel: ModData[]; abyssJewel?: ModData[] };
   uniques: UniqueData[];
   pantheons: PantheonData;
   minions: MinionsData;

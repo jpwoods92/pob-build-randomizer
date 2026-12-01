@@ -13,14 +13,17 @@ import {
   recomputeBuildWithCalcConfig,
   rerollBuildItem,
   rerollBuildSupportGem,
+  rerollBuildTree,
   serializeTargetsKey,
 } from '../lib/generator.ts';
 import { canSupportSkill, isMandatoryTotemSupport, reconcileSkillsWithGear } from '../lib/skills.ts';
 import {
+  ABYSSAL_CAPABLE_SLOTS,
   deriveEquippedGearContext,
   getBaseSocketCap,
   getItemSocketSpec,
   getUniqueActiveVariantLines,
+  rerollGearItem,
   type GeneratedItem,
 } from '../lib/items.ts';
 import { extractKeystonesFromLines, isKeystoneNameAllowed } from '../lib/tree.ts';
@@ -28,6 +31,7 @@ import {
   DEFAULT_CALC_CONFIG,
   FULL_BURST_CALC_CONFIG,
   UNBUFFED_CALC_CONFIG,
+  computeProjectedDefenses,
   computeProjectedOffense,
 } from '../lib/stats.ts';
 import { getPoeWikiGemUrl, getPoeWikiItemUrl } from '../lib/pob-export.ts';
@@ -1467,4 +1471,187 @@ test('dual-role skills (Righteous Fire, Smite, Flame Wall) act as main skills or
   const projOffOff = computeProjectedOffense(data, projBuild.archetype, projBuild.tree, projWithFw, projBuild.gear, { ...DEFAULT_CALC_CONFIG, useTemporaryBuffs: false });
   const projOffOn = computeProjectedOffense(data, projBuild.archetype, projBuild.tree, projWithFw, projBuild.gear, { ...DEFAULT_CALC_CONFIG, useTemporaryBuffs: true });
   assert.ok(projOffOn.totalDps > projOffOff.totalDps, 'Flame Wall buff should increase projectile DPS when temporary buffs are active');
+});
+
+test('Abyssal sockets on belts and gear generate matched Abyss Jewels, export to PoB XML, and sync on rerolls', async () => {
+  assert.ok(Array.isArray(data.mods.abyssJewel) && data.mods.abyssJewel.length > 500, 'Expected ModJewelAbyss.lua mods extracted into data.mods.abyssJewel');
+  assert.ok(ABYSSAL_CAPABLE_SLOTS.has('Belt') && ABYSSAL_CAPABLE_SLOTS.has('Body Armour'));
+
+  // 1) Find generated builds that rolled Stygian Vise or another Abyssal-socketed item
+  let stygianBuild: Awaited<ReturnType<typeof generateBuild>> | undefined;
+  let allTestedAbyssCount = 0;
+  for (let i = 0; i < 40; i++) {
+    const b = await generateBuild(data, baseOptions({
+      seed: `abyss-gear-${i}`,
+      economy: 'trade',
+    }));
+    const belt = b.gear.items.find((it) => it.slot === 'Belt');
+    const abyssJewels = b.gear.items.filter((it) => it.abyssalParentSlot !== undefined);
+    allTestedAbyssCount += abyssJewels.length;
+    if (belt && (belt.baseName === 'Stygian Vise' || (belt.sockets?.includes('A') ?? false)) && !stygianBuild) {
+      stygianBuild = b;
+    }
+
+    const gearCtx = deriveEquippedGearContext(b.archetype, b.gear.items);
+    for (const aj of abyssJewels) {
+      assert.equal(aj.base.subType, 'Abyss');
+      assert.equal(b.gear.slotMap[aj.slot], aj.id);
+      assert.equal(aj.slot, `${aj.abyssalParentSlot} Abyssal Socket ${aj.abyssalSocketIndex}`);
+      assert.ok(b.xml.includes(`<Slot name="${aj.slot}" itemId="${aj.id}"/>`), `XML should map ${aj.slot}`);
+      for (const line of aj.explicits) {
+        const tl = line.toLowerCase();
+        if (!gearCtx.hasBow) assert.ok(!/\bto bow attacks\b|\bwith bows?\b/.test(tl), `Non-bow build rolled bow abyss mod "${line}"`);
+        if (!gearCtx.isTwoHandedMelee) assert.ok(!/\btwo handed melee\b/.test(tl), `Non-2H-melee build rolled 2H melee abyss mod "${line}"`);
+        if (gearCtx.isTwoHanded) assert.ok(!/\bone handed\b/.test(tl), `2H build rolled 1H abyss mod "${line}"`);
+      }
+    }
+  }
+  assert.ok(allTestedAbyssCount > 0, 'Expected trade builds across seeds to roll Abyssal-socketed gear');
+  assert.ok(stygianBuild, 'Expected to find a Stygian Vise / Abyssal Belt build');
+
+  const beltAbyss = stygianBuild.gear.items.find((it) => it.abyssalParentSlot === 'Belt');
+  assert.ok(beltAbyss, 'Stygian/Darkness belt should have an Abyssal jewel in Belt Abyssal Socket 1');
+
+  // 2) Rerolling the Abyss Jewel itself preserves parent slot, slotMap key, and changes its mods
+  const rerolledAbyss = await rerollBuildItem(data, stygianBuild, beltAbyss.id, 'abyss-jewel-reroll-1');
+  const nextBeltAbyss = rerolledAbyss.gear.items.find((it) => it.id === beltAbyss.id);
+  assert.ok(nextBeltAbyss);
+  assert.equal(nextBeltAbyss.abyssalParentSlot, 'Belt');
+  assert.equal(nextBeltAbyss.slot, beltAbyss.slot);
+  assert.equal(rerolledAbyss.gear.slotMap[beltAbyss.slot], beltAbyss.id);
+
+  // 3) Switching parent Belt between Darkness Enthroned (2A) and Leather Belt (0A) dynamically adds/removes Abyss jewels
+  const belt = stygianBuild.gear.items.find((it) => it.slot === 'Belt')!;
+  const darknessU = data.uniques.find((u) => u.name === 'Darkness Enthroned')!;
+  const stygianBase = data.bases['Stygian Vise'];
+  const leatherBase = data.bases['Leather Belt'];
+  const { implicits: deImp, explicits: deExp } = getUniqueActiveVariantLines(darknessU);
+  const cleanDeImp = deImp.map((l) => l.replace(/\{[^}]+\}/g, '').replace(/\((-?\d+)-(-?\d+)\)/g, '$1'));
+  const cleanDeExp = deExp.map((l) => l.replace(/\{[^}]+\}/g, '').replace(/\((-?\d+)-(-?\d+)\)/g, '$1'));
+
+  const darknessBelt: GeneratedItem = {
+    id: belt.id,
+    slot: 'Belt',
+    rarity: 'UNIQUE',
+    name: 'Darkness Enthroned',
+    baseName: 'Stygian Vise',
+    base: stygianBase,
+    itemLevel: 85,
+    sockets: 'A A',
+    implicits: cleanDeImp,
+    explicits: cleanDeExp,
+    prefixes: [],
+    suffixes: [],
+    rawText: `Rarity: UNIQUE\nDarkness Enthroned\nStygian Vise\nSockets: A A\nImplicits: ${cleanDeImp.length}\n${[...cleanDeImp, ...cleanDeExp].join('\n')}`,
+  };
+  const added2Gear = rerollGearItem(
+    data,
+    stygianBuild.archetype,
+    stygianBuild.tree,
+    stygianBuild.skills,
+    stygianBuild.gear,
+    belt.id,
+    new Rng('darkness-swap-1'),
+    darknessBelt,
+  );
+  const beltSockets2 = added2Gear.items.filter((it) => it.abyssalParentSlot === 'Belt');
+  assert.equal(beltSockets2.length, 2, 'Darkness Enthroned should synchronize 2 Belt Abyssal jewels');
+  assert.equal(added2Gear.slotMap['Belt Abyssal Socket 1'], beltSockets2[0].id);
+  assert.equal(added2Gear.slotMap['Belt Abyssal Socket 2'], beltSockets2[1].id);
+
+  // Verify Darkness Enthroned (100% increased Effect) scales Life & Attack Flat Damage from socketed Abyss jewels
+  const ghastlyBase = data.bases['Murderous Eye Jewel'];
+  const scaledTestItems = added2Gear.items.map((it) => {
+    if (it.id === beltSockets2[0].id) {
+      return { ...it, baseName: 'Murderous Eye Jewel', base: ghastlyBase, explicits: ['+40 to maximum Life', '+40 to maximum Energy Shield'] };
+    }
+    if (it.id === beltSockets2[1].id) {
+      return { ...it, explicits: [] };
+    }
+    return it;
+  });
+  const unscaledBeltGear = {
+    ...added2Gear,
+    items: scaledTestItems.map((it) => (it.id === belt.id ? { ...it, explicits: ['Has 1 Abyssal Socket'] } : it)),
+  };
+  const defNoScale = computeProjectedDefenses(data, stygianBuild.archetype, stygianBuild.tree, stygianBuild.skills, unscaledBeltGear);
+  const defScaled = computeProjectedDefenses(data, stygianBuild.archetype, stygianBuild.tree, stygianBuild.skills, {
+    ...added2Gear,
+    items: scaledTestItems,
+  });
+  const poolNoScale = defNoScale.maxLife + defNoScale.maxEs;
+  const poolScaled = defScaled.maxLife + defScaled.maxEs;
+  assert.ok(poolScaled > poolNoScale, `Darkness Enthroned should boost socketed Abyss jewel pool (${poolNoScale} -> ${poolScaled})`);
+
+  const leatherBelt: GeneratedItem = {
+    id: belt.id,
+    slot: 'Belt',
+    rarity: 'RARE',
+    name: 'Test Leather Belt',
+    baseName: 'Leather Belt',
+    base: leatherBase,
+    itemLevel: 85,
+    implicits: ['+35 to maximum Life'],
+    explicits: ['+80 to maximum Life'],
+    prefixes: [],
+    suffixes: [],
+    rawText: 'Rarity: RARE\nTest Leather Belt\nLeather Belt\nImplicits: 1\n+35 to maximum Life\n+80 to maximum Life',
+  };
+  const removedGear = rerollGearItem(
+    data,
+    stygianBuild.archetype,
+    stygianBuild.tree,
+    stygianBuild.skills,
+    added2Gear,
+    belt.id,
+    new Rng('leather-swap-1'),
+    leatherBelt,
+  );
+  assert.equal(removedGear.items.filter((it) => it.abyssalParentSlot === 'Belt').length, 0, 'Switching to Leather Belt should remove Belt Abyssal jewels');
+  assert.equal(removedGear.slotMap['Belt Abyssal Socket 1'], undefined);
+  assert.equal(removedGear.slotMap['Belt Abyssal Socket 2'], undefined);
+});
+
+test('rerollBuildTree rerolls only the passive tree while preserving archetype, skills, equipment, flasks, and Abyss jewels', async () => {
+  const orig = await generateBuild(data, baseOptions({
+    seed: 'tree-reroll-test-1',
+    economy: 'trade',
+    leagueMode: 'softcore',
+  }));
+  const next = await rerollBuildTree(data, orig, 'tree-reroll-test-1|tree|reroll-1');
+
+  assert.notEqual(next.tree.nodes.join(','), orig.tree.nodes.join(','), 'rerollBuildTree should yield a different passive tree');
+  assert.ok(
+    isTreeConnected(next.tree, orig.archetype.classData.id, orig.archetype.ascendancy.id),
+    'Rerolled passive tree must remain connected',
+  );
+  assert.ok(next.tree.pointsUsed <= next.tree.pointsBudget, 'Rerolled tree must stay within passive point budget');
+
+  // Archetype, skills, and non-tree items (equipment, flasks, Abyss jewels) remain identical
+  assert.equal(next.archetype.title, orig.archetype.title);
+  assert.deepEqual(next.skills, orig.skills);
+  assert.deepEqual(next.gear.slotMap, orig.gear.slotMap);
+
+  const nonTreeOrig = orig.gear.items.filter((it) => it.jewelNodeId === undefined);
+  const nonTreeNext = next.gear.items.filter((it) => it.jewelNodeId === undefined);
+  assert.equal(nonTreeNext.length, nonTreeOrig.length);
+  for (let i = 0; i < nonTreeOrig.length; i++) {
+    assert.deepEqual(nonTreeNext[i], nonTreeOrig[i]);
+  }
+
+  // Jewel map aligns 1:1 with new tree jewel sockets
+  for (const sockId of next.tree.jewelSockets) {
+    const itemId = next.gear.jewelMap[sockId];
+    assert.ok(itemId !== undefined, `Expected jewelMap entry for rerolled socket ${sockId}`);
+    const jItem = next.gear.items.find((it) => it.id === itemId);
+    assert.ok(jItem && jItem.jewelNodeId === sockId);
+  }
+  assert.equal(Object.keys(next.gear.jewelMap).length, next.tree.jewelSockets.length);
+
+  // Attribute requirements satisfied & PoB export updated
+  assert.ok(next.gear.attributes.str >= next.gear.requiredAttributes.str);
+  assert.ok(next.gear.attributes.dex >= next.gear.requiredAttributes.dex);
+  assert.ok(next.gear.attributes.int >= next.gear.requiredAttributes.int);
+  assert.notEqual(next.pobCode, orig.pobCode);
+  assert.ok(next.xml.includes(`nodes="${next.tree.nodes.join(',')}"`));
 });

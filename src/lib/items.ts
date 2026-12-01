@@ -29,8 +29,10 @@ export interface RolledAffix {
 
 export interface GeneratedItem {
   id: number;
-  slot: string; // ItemSlotName or `Jewel ${nodeId}`
+  slot: string; // ItemSlotName or `Jewel Socket #${nodeId}` or `${slot} Abyssal Socket ${i}`
   jewelNodeId?: number;
+  abyssalParentSlot?: string;
+  abyssalSocketIndex?: number;
   rarity: 'UNIQUE' | 'RARE' | 'MAGIC';
   name: string;
   baseName: string;
@@ -208,10 +210,20 @@ export function getItemSocketSpec(
   };
 }
 
+export const ABYSSAL_CAPABLE_SLOTS = new Set([
+  'Weapon 1',
+  'Weapon 2',
+  'Helmet',
+  'Gloves',
+  'Body Armour',
+  'Boots',
+  'Belt',
+]);
+
 export function getGearSocketSpecs(gear: GeneratedGear, level: number): Record<string, ItemSocketSpec> {
   const out: Record<string, ItemSocketSpec> = {};
   for (const it of gear.items) {
-    if (it.jewelNodeId || it.base.type === 'Flask') continue;
+    if (it.jewelNodeId || it.abyssalParentSlot || it.base.type === 'Flask') continue;
     out[it.slot] = getItemSocketSpec(
       it.base,
       [...it.implicits, ...it.explicits],
@@ -511,14 +523,14 @@ function scoreModForArchetype(
     // Strictly reject mods for wrong weapons, handedness, offhands, body armour, or skills;
     // strongly boost mods matching the currently equipped gear & skill mechanics.
     const weaponHits: [string, boolean][] = [
-      ['axe', /\bwith axes\b/.test(txt)],
-      ['sword', /\bwith swords\b/.test(txt)],
-      ['mace', /\bwith maces|\bsceptres\b/.test(txt)],
-      ['claw', /\bwith claws\b/.test(txt)],
-      ['dagger', /\bwith daggers\b/.test(txt)],
-      ['wand', /\bwith wands\b/.test(txt)],
-      ['staff', /\bwith staves\b/.test(txt)],
-      ['bow', /\bwith bows?\b|\bwith bow skills\b/.test(txt)],
+      ['axe', /\bwith axes\b|\bto axe attacks\b/.test(txt)],
+      ['sword', /\bwith swords\b|\bto sword attacks\b/.test(txt)],
+      ['mace', /\bwith maces|\bsceptres\b|\bto mace attacks\b/.test(txt)],
+      ['claw', /\bwith claws\b|\bto claw attacks\b/.test(txt)],
+      ['dagger', /\bwith daggers\b|\bto dagger attacks\b/.test(txt)],
+      ['wand', /\bwith wands\b|\bto wand attacks\b/.test(txt)],
+      ['staff', /\bwith staves\b|\bto staff attacks\b/.test(txt)],
+      ['bow', /\bwith bows?\b|\bwith bow skills\b|\bto bow attacks\b/.test(txt)],
     ];
     for (const [wc, matched] of weaponHits) {
       if (matched) {
@@ -533,18 +545,18 @@ function scoreModForArchetype(
       }
     }
 
-    if (/with one handed melee weapons/.test(txt)) {
+    if (/with one handed melee weapons|to one handed melee weapon attacks/.test(txt)) {
       if (!gearCtx.isOneHandedMelee || arch.damageStyle !== 'attack') return 0;
       w *= 10 * dpsBoost;
-    } else if (/with one handed weapons/.test(txt)) {
+    } else if (/with one handed weapons|while wielding a one handed/.test(txt)) {
       if (!gearCtx.isOneHanded || (arch.damageStyle !== 'attack' && arch.damageStyle !== 'dot')) return 0;
       w *= 9 * dpsBoost;
     }
 
-    if (/with two handed melee weapons/.test(txt)) {
+    if (/with two handed melee weapons|to two handed melee weapon attacks/.test(txt)) {
       if (!gearCtx.isTwoHandedMelee || arch.damageStyle !== 'attack') return 0;
       w *= 10 * dpsBoost;
-    } else if (/with two handed weapons/.test(txt)) {
+    } else if (/with two handed weapons|while wielding a two handed/.test(txt)) {
       if (!gearCtx.isTwoHanded || (arch.damageStyle !== 'attack' && arch.damageStyle !== 'dot')) return 0;
       w *= 9 * dpsBoost;
     }
@@ -591,6 +603,10 @@ function scoreModForArchetype(
       if (/\bwith elemental skills\b|elemental damage with attacks|elemental damage with attack skills/.test(txt) && !arch.elements.some((e) => e === 'fire' || e === 'cold' || e === 'lightning')) {
         return 0;
       }
+      const mAbyssFlat = /adds \d+ to \d+ (fire|cold|lightning|chaos) damage/.exec(txt);
+      if (mAbyssFlat && !arch.elements.includes(mAbyssFlat[1] as BuildArchetype['elements'][number])) {
+        return 0;
+      }
     }
 
     if (arch.damageStyle === 'minion') {
@@ -601,8 +617,8 @@ function scoreModForArchetype(
       if (arch.critMode === 'crit' && /minion.*critical strike/.test(txt)) w *= 10 * dpsBoost;
       else if (/critical strike/.test(txt) && !/minion/.test(txt)) w *= 0.05;
     } else {
-      if (arch.damageStyle === 'attack' && /elemental damage with attacks|adds .* to attacks|attack speed/.test(txt)) w *= 6 * dpsBoost;
-      if (arch.damageStyle === 'spell' && /spell damage|cast speed|to level of all/.test(txt)) w *= 7 * dpsBoost;
+      if (arch.damageStyle === 'attack' && /elemental damage with attacks|adds .* to .*attacks|attack speed/.test(txt)) w *= 6 * dpsBoost;
+      if (arch.damageStyle === 'spell' && /spell damage|cast speed|to level of all|adds .* to spells/.test(txt)) w *= 7 * dpsBoost;
       if (arch.damageStyle === 'dot' && /damage over time multiplier/.test(txt)) w *= 12 * dpsBoost;
       if (arch.critMode === 'crit' && /critical strike multiplier|critical strike chance/.test(txt)) w *= 7 * dpsBoost;
       if (arch.critMode !== 'crit' && /critical strike/.test(txt)) w *= 0.05;
@@ -706,7 +722,8 @@ function pickBestBase(
     if (!opts.allowedTypes && b.type !== slotType) return false;
     if (b.subType === 'Talisman') return false;
     const allowAtlas = b.tags.includes('atlas_base_type') && (isTrade || arch.options.level >= 72);
-    if (b.tags.includes('not_for_sale') && b.type !== 'Jewel' && b.type !== 'Flask' && !allowAtlas) return false;
+    const allowAbyssBase = name === 'Stygian Vise' && (isTrade || arch.options.level >= 72);
+    if (b.tags.includes('not_for_sale') && b.type !== 'Jewel' && b.type !== 'Flask' && !allowAtlas && !allowAbyssBase) return false;
     // Skip ultra-restrictive ritual / heist / scourge oddities in SSF
     if (!isTrade && (b.tags.includes('ritual_base') || /Experimental|Astrolabe|Simplex|Focused|Cogwork|Geodesic|Helical|Kalandra/.test(name))) return false;
     const reqLvl = b.req.level ?? 1;
@@ -764,7 +781,7 @@ function pickBestBase(
         w *= 0.25;
       }
     }
-    if (b.type === 'Belt' && name === 'Stygian Vise') w *= isTrade ? 5 : 2;
+    if (b.type === 'Belt' && name === 'Stygian Vise') w = Math.max(w, 12) * (isTrade ? 5 : 2);
     if (b.type === 'Belt' && name === 'Leather Belt') w *= arch.defenseStyle === 'es' || hasCI ? 0.05 : (arch.defenseStyle === 'life' ? 3 : 1);
     if (b.type === 'Belt' && name === 'Crystal Belt' && arch.defenseStyle === 'es') w *= 6;
     if (b.type === 'Ring' && /Two-Stone|Opal|Diamond|Moonstone/.test(name)) w *= 3;
@@ -1084,13 +1101,24 @@ function buildRareItem(
   hasCI: boolean,
   maxRes: { fire: number; cold: number; lightning: number; chaos: number },
   rng: Rng,
-  opts: { isJewel?: boolean; jewelNodeId?: number; isEvasionBuild?: boolean; gearCtx?: EquippedGearContext } = {},
+  opts: {
+    isJewel?: boolean;
+    jewelNodeId?: number;
+    isAbyssJewel?: boolean;
+    abyssalParentSlot?: string;
+    abyssalSocketIndex?: number;
+    isEvasionBuild?: boolean;
+    gearCtx?: EquippedGearContext;
+  } = {},
 ): GeneratedItem {
   const isTrade = arch.options.economy === 'trade';
   const isHC = arch.options.leagueMode === 'hardcore';
   const ilvl = isTrade ? 86 : 82;
-  const maxAffix = opts.isJewel ? 2 : 3;
-  const modPool = opts.isJewel ? data.mods.jewel : data.mods.item;
+  const isAnyJewel = Boolean(opts.isJewel || opts.isAbyssJewel);
+  const maxAffix = isAnyJewel ? 2 : 3;
+  const modPool = opts.isAbyssJewel
+    ? (data.mods.abyssJewel && data.mods.abyssJewel.length > 0 ? data.mods.abyssJewel : data.mods.jewel)
+    : (opts.isJewel ? data.mods.jewel : data.mods.item);
   const itemTags = new Set(base.tags);
   const isWeapon = Boolean(base.weapon);
   const effectiveGearCtx = opts.gearCtx ?? deriveEquippedGearContext(arch);
@@ -1103,8 +1131,12 @@ function buildRareItem(
   const suffixes: RolledAffix[] = [];
   const usedGroups = new Set<string>();
 
-  const targetPrefixes = opts.isJewel ? rng.pick([1, 2]) : (isTrade ? 3 : rng.pick([2, 3]));
-  const targetSuffixes = opts.isJewel ? rng.pick([1, 2]) : (isTrade ? 3 : rng.pick([2, 3]));
+  const targetPrefixes = opts.isAbyssJewel
+    ? (isTrade ? 2 : rng.pick([1, 2]))
+    : (opts.isJewel ? rng.pick([1, 2]) : (isTrade ? 3 : rng.pick([2, 3])));
+  const targetSuffixes = opts.isAbyssJewel
+    ? (isTrade ? 2 : rng.pick([1, 2]))
+    : (opts.isJewel ? rng.pick([1, 2]) : (isTrade ? 3 : rng.pick([2, 3])));
 
   const rollRange = () => (isTrade ? rng.range(0.6, 0.95) : rng.range(0.25, 0.8));
 
@@ -1131,7 +1163,7 @@ function buildRareItem(
 
   // Reserve 1 slot for a deterministic crafting bench mod when non-jewel so life/max-hit/DPS/res is reliable
   const targets = arch.options.targets;
-  const useBenchCraft = !opts.isJewel;
+  const useBenchCraft = !isAnyJewel;
   const maxEleNeed = Math.max(needs.fire, needs.cold, needs.lightning);
   const hcNeedsResBench = isHC && maxEleNeed > 20;
   const wantLifeBench = !hcNeedsResBench && maxEleNeed <= 30
@@ -1213,8 +1245,8 @@ function buildRareItem(
   const name = `${rng.pick(RARE_FIRST)} ${rng.pick(RARE_SECOND)}`;
   const implicitRange = base.implicit ? rollRange() : 0.75;
   const implicits = base.implicit ? [applyRange(base.implicit, implicitRange)] : [];
-  const hasQuality = !opts.isJewel && !['Ring', 'Amulet', 'Belt', 'Quiver'].includes(base.type);
-  const resolvedSockets = opts.isJewel
+  const hasQuality = !isAnyJewel && !['Ring', 'Amulet', 'Belt', 'Quiver'].includes(base.type);
+  const resolvedSockets = isAnyJewel
     ? undefined
     : resolveFormattedSockets(base, implicits, sockets, arch.options.level);
 
@@ -1222,6 +1254,8 @@ function buildRareItem(
     id,
     slot,
     jewelNodeId: opts.jewelNodeId,
+    abyssalParentSlot: opts.abyssalParentSlot,
+    abyssalSocketIndex: opts.abyssalSocketIndex,
     rarity: 'RARE',
     name,
     baseName,
@@ -1511,7 +1545,7 @@ function patchGearDeficits(
   };
   const orderedPatchRares = () =>
     targetItems
-      .filter((it) => it.rarity === 'RARE' && !it.jewelNodeId && it.base.type !== 'Flask')
+      .filter((it) => it.rarity === 'RARE' && !it.jewelNodeId && !it.abyssalParentSlot && it.base.type !== 'Jewel' && it.base.type !== 'Flask')
       .sort((a, b) => patchSlotPriority(a) - patchSlotPriority(b));
 
   const canSafelyRemoveLines = (lines: string[]) => {
@@ -1708,7 +1742,7 @@ function patchGearDeficits(
       attrList.some((k) => k !== topAttr && attrDelta[k] > 0 && attrs[k] - attrDelta[k] < reqAttrs[k]);
 
     for (const it of targetItems) {
-      if (it.rarity !== 'RARE' || it.jewelNodeId || it.base.type === 'Flask') continue;
+      if (it.rarity !== 'RARE' || it.jewelNodeId || it.abyssalParentSlot || it.base.type === 'Jewel' || it.base.type === 'Flask') continue;
       if (it.suffixes.length >= 3) continue;
       if (it.craftedMod) {
         const cl = it.craftedMod.toLowerCase();
@@ -1728,7 +1762,7 @@ function patchGearDeficits(
 
     const targetName = attrNameMap[topAttr];
     for (const it of targetItems) {
-      if (it.rarity !== 'RARE' || it.jewelNodeId || it.base.type === 'Flask') continue;
+      if (it.rarity !== 'RARE' || it.jewelNodeId || it.abyssalParentSlot || it.base.type === 'Jewel' || it.base.type === 'Flask') continue;
       const itemTags = new Set(it.base.tags);
       const attrMod = data.mods.item
         .filter((m) =>
@@ -1778,7 +1812,7 @@ function patchGearDeficits(
     for (let pass = 0; pass < 6 && currentSuppress < suppressTarget; pass++) {
       let upgraded = false;
       for (const it of targetItems) {
-        if (it.rarity !== 'RARE' || it.jewelNodeId || it.base.type === 'Flask') continue;
+        if (it.rarity !== 'RARE' || it.jewelNodeId || it.abyssalParentSlot || it.base.type === 'Jewel' || it.base.type === 'Flask') continue;
         const itemTags = new Set(it.base.tags);
         const suppMod = data.mods.item
           .filter((m) =>
@@ -1847,6 +1881,73 @@ function pickBaseJewelName(arch: BuildArchetype): string {
     : arch.primaryAttr === 'dex'
       ? 'Viridian Jewel'
       : 'Cobalt Jewel';
+}
+
+type AbyssJewelBaseName =
+  | 'Ghastly Eye Jewel'
+  | 'Hypnotic Eye Jewel'
+  | 'Murderous Eye Jewel'
+  | 'Searching Eye Jewel';
+
+function pickAbyssJewelBaseName(
+  arch: BuildArchetype,
+  gearCtx: EquippedGearContext,
+  parentItem?: Pick<GeneratedItem, 'rarity' | 'name'>,
+): AbyssJewelBaseName {
+  if (parentItem?.rarity === 'UNIQUE') {
+    if (parentItem.name === 'Wraithlord') return 'Ghastly Eye Jewel';
+    if (parentItem.name === 'Command of the Pit') {
+      return arch.damageStyle === 'minion' ? 'Ghastly Eye Jewel' : 'Hypnotic Eye Jewel';
+    }
+    if (parentItem.name === 'Spinesnatch') {
+      if (arch.damageStyle === 'minion') return 'Ghastly Eye Jewel';
+      if (gearCtx.isProjectileSkill || gearCtx.hasBow || gearCtx.weaponClass === 'wand') return 'Searching Eye Jewel';
+      if (arch.damageStyle === 'spell' || arch.damageStyle === 'trap_mine' || arch.damageStyle === 'dot') return 'Hypnotic Eye Jewel';
+      return 'Murderous Eye Jewel';
+    }
+  }
+  if (arch.damageStyle === 'minion') return 'Ghastly Eye Jewel';
+  if (arch.damageStyle === 'attack' || (arch.damageStyle === 'totem' && arch.mainSkill.types.includes('RangedAttack'))) {
+    return (gearCtx.hasBow || gearCtx.weaponClass === 'wand') ? 'Searching Eye Jewel' : 'Murderous Eye Jewel';
+  }
+  return 'Hypnotic Eye Jewel';
+}
+
+function buildAbyssJewel(
+  id: number,
+  parentSlot: string,
+  socketIndex: number,
+  parentItem: GeneratedItem | undefined,
+  data: GameData,
+  arch: BuildArchetype,
+  needs: { fire: number; cold: number; lightning: number; chaos: number; str: number; dex: number; int: number; suppress: number },
+  hasCI: boolean,
+  maxRes: { fire: number; cold: number; lightning: number; chaos: number },
+  gearCtx: EquippedGearContext,
+  rng: Rng,
+): GeneratedItem | undefined {
+  const baseName = pickAbyssJewelBaseName(arch, gearCtx, parentItem);
+  const base = data.bases[baseName];
+  if (!base) return undefined;
+  return buildRareItem(
+    id,
+    `${parentSlot} Abyssal Socket ${socketIndex}`,
+    baseName,
+    base,
+    undefined,
+    data,
+    arch,
+    needs,
+    hasCI,
+    maxRes,
+    rng,
+    {
+      isAbyssJewel: true,
+      abyssalParentSlot: parentSlot,
+      abyssalSocketIndex: socketIndex,
+      gearCtx,
+    },
+  );
 }
 
 function computeBaselineGearState(
@@ -2138,8 +2239,40 @@ export function generateGear(
     }
   }
 
-  // Jewels for every allocated jewel socket on the passive tree (Cluster Jewels + Base Jewels)
+  // Jewels for Abyssal sockets on equipped gear (e.g. Stygian Vise, Darkness Enthroned, Shroud, Wraithlord)
   const jewelGearCtx = deriveEquippedGearContext(arch, items);
+  const equipmentSnapshot = items.filter((it) => ABYSSAL_CAPABLE_SLOTS.has(it.slot));
+  for (const parent of equipmentSnapshot) {
+    const spec = getItemSocketSpec(
+      parent.base,
+      [...parent.implicits, ...parent.explicits],
+      arch.options.level,
+      parent.rarity === 'UNIQUE' ? parent.name : undefined,
+    );
+    for (let idx = 1; idx <= spec.abyssalSockets; idx++) {
+      const id = nextId++;
+      const abyssJewel = buildAbyssJewel(
+        id,
+        parent.slot,
+        idx,
+        parent,
+        data,
+        arch,
+        currentNeeds(),
+        hasCI,
+        maxRes,
+        jewelGearCtx,
+        rng,
+      );
+      if (abyssJewel) {
+        tallyModsStats([...abyssJewel.implicits, ...abyssJewel.explicits], resists, attrs, maxRes);
+        items.push(abyssJewel);
+        slotMap[`${parent.slot} Abyssal Socket ${idx}`] = id;
+      }
+    }
+  }
+
+  // Jewels for every allocated jewel socket on the passive tree (Cluster Jewels + Base Jewels)
   const clusterBySocket = new Map((tree.clusterJewels ?? []).map((cj) => [cj.socketNodeId, cj]));
   for (const nodeId of tree.jewelSockets) {
     const id = nextId++;
@@ -2289,6 +2422,22 @@ export function rerollGearItem(
       rng,
       { isJewel: true, jewelNodeId: oldItem.jewelNodeId, gearCtx: jewelGearCtx },
     );
+  } else if (!replacement && oldItem.abyssalParentSlot !== undefined) {
+    const parentItem = otherItems.find((x) => x.slot === oldItem.abyssalParentSlot);
+    const jewelGearCtx = deriveEquippedGearContext(arch, otherItems);
+    replacement = buildAbyssJewel(
+      oldItem.id,
+      oldItem.abyssalParentSlot,
+      oldItem.abyssalSocketIndex ?? 1,
+      parentItem,
+      data,
+      arch,
+      needs,
+      hasCI,
+      maxRes,
+      jewelGearCtx,
+      rng,
+    ) ?? oldItem;
   } else if (!replacement) {
     const slotDef = getSlotDefsForArchetype(arch).find((d) => d.slot === oldItem.slot);
     const types = slotDef?.types ?? [oldItem.base.type];
@@ -2338,10 +2487,78 @@ export function rerollGearItem(
     if (replacement.base.req.int) reqAttrs.int = Math.max(reqAttrs.int, replacement.base.req.int);
   }
 
-  const nextItems = gear.items.map((it) => (it.id === itemId ? replacement! : it));
-  applyTreeMasteryMaxRes(nextItems, gear.slotMap, maxRes, hasArmourMaxResMastery, hasValako);
+  let nextItems = gear.items.map((it) => (it.id === itemId ? replacement! : it));
+  const nextSlotMap = { ...gear.slotMap };
 
-  if (replacement.rarity === 'RARE' && replacement.base.type !== 'Flask' && replacement.base.subType !== 'Cluster') {
+  // Synchronize Abyssal-socketed jewels if a parent gear slot gained or lost Abyssal sockets
+  if (ABYSSAL_CAPABLE_SLOTS.has(oldItem.slot) && oldItem.abyssalParentSlot === undefined) {
+    const newSpec = getItemSocketSpec(
+      replacement.base,
+      [...replacement.implicits, ...replacement.explicits],
+      arch.options.level,
+      replacement.rarity === 'UNIQUE' ? replacement.name : undefined,
+    );
+    const removedJewels = nextItems.filter(
+      (it) => it.abyssalParentSlot === oldItem.slot && (it.abyssalSocketIndex ?? 0) > newSpec.abyssalSockets,
+    );
+    if (removedJewels.length > 0) {
+      const removedIds = new Set(removedJewels.map((it) => it.id));
+      for (const rem of removedJewels) {
+        delete nextSlotMap[`${oldItem.slot} Abyssal Socket ${rem.abyssalSocketIndex ?? 1}`];
+        const deltaRes = { fire: 0, cold: 0, lightning: 0, chaos: 0 };
+        const deltaAttr = { str: 0, dex: 0, int: 0 };
+        tallyModsStats([...rem.implicits, ...rem.explicits], deltaRes, deltaAttr);
+        resists.fire -= deltaRes.fire;
+        resists.cold -= deltaRes.cold;
+        resists.lightning -= deltaRes.lightning;
+        resists.chaos -= deltaRes.chaos;
+        attrs.str -= deltaAttr.str;
+        attrs.dex -= deltaAttr.dex;
+        attrs.int -= deltaAttr.int;
+      }
+      nextItems = nextItems.filter((it) => !removedIds.has(it.id));
+    }
+    let nextNewId = Math.max(0, ...nextItems.map((it) => it.id)) + 1;
+    const eqGearCtx = deriveEquippedGearContext(arch, nextItems);
+    for (let idx = 1; idx <= newSpec.abyssalSockets; idx++) {
+      const existing = nextItems.find(
+        (it) => it.abyssalParentSlot === oldItem.slot && it.abyssalSocketIndex === idx,
+      );
+      if (existing) continue;
+      const curNeeds = {
+        fire: Math.max(0, maxRes.fire + overcapMargin - resists.fire),
+        cold: Math.max(0, maxRes.cold + overcapMargin - resists.cold),
+        lightning: Math.max(0, maxRes.lightning + overcapMargin - resists.lightning),
+        chaos: Math.max(0, targetChaosRes - resists.chaos),
+        str: Math.max(0, reqAttrs.str - attrs.str),
+        dex: Math.max(0, reqAttrs.dex - attrs.dex),
+        int: Math.max(0, reqAttrs.int - attrs.int),
+        suppress: Math.max(0, suppressTarget - currentSuppress),
+      };
+      const added = buildAbyssJewel(
+        nextNewId++,
+        oldItem.slot,
+        idx,
+        replacement,
+        data,
+        arch,
+        curNeeds,
+        hasCI,
+        maxRes,
+        eqGearCtx,
+        rng,
+      );
+      if (added) {
+        tallyModsStats([...added.implicits, ...added.explicits], resists, attrs, maxRes);
+        nextItems.push(added);
+        nextSlotMap[`${oldItem.slot} Abyssal Socket ${idx}`] = added.id;
+      }
+    }
+  }
+
+  applyTreeMasteryMaxRes(nextItems, nextSlotMap, maxRes, hasArmourMaxResMastery, hasValako);
+
+  if (replacement.rarity === 'RARE' && !replacement.jewelNodeId && !replacement.abyssalParentSlot && replacement.base.type !== 'Jewel' && replacement.base.type !== 'Flask') {
     patchGearDeficits(
       data,
       arch,
@@ -2361,6 +2578,143 @@ export function rerollGearItem(
   return {
     ...gear,
     items: nextItems,
+    slotMap: nextSlotMap,
+    resists,
+    attributes: attrs,
+    requiredAttributes: reqAttrs,
+  };
+}
+
+/**
+ * Synchronize passive-tree jewels & global resist/attribute aggregates when only the
+ * passive tree changes, leaving equipment, flasks, and Abyss jewels untouched.
+ */
+export function syncGearWithNewTree(
+  data: GameData,
+  arch: BuildArchetype,
+  nextTree: GeneratedTree,
+  skills: GeneratedSkills,
+  oldGear: GeneratedGear,
+  rng: Rng,
+): GeneratedGear {
+  const equipArmourSub = oldGear.items.find(
+    (it) => ARMOUR_SLOTS.has(it.base.type) && Boolean(it.base.subType),
+  )?.base.subType as ArmourSubType | undefined;
+  const targetArmourSubType: ArmourSubType = equipArmourSub ?? resolveTargetArmourSubType(arch, nextTree, skills, rng);
+  const wantSuppTarget = (arch.options.targets?.minSuppressPct ?? 0) > 0 || (arch.options.targets?.minDodgePct ?? 0) > 0;
+  const isEvasionBuild = (targetArmourSubType.includes('Evasion') || wantSuppTarget) && arch.defenseStyle !== 'es';
+
+  const baseline = computeBaselineGearState(data, arch, nextTree, skills, isEvasionBuild);
+  const { isHC, hasCI, targetChaosRes, resists, attrs, maxRes, suppressTarget, hasValako, hasArmourMaxResMastery } = baseline;
+  let { currentSuppress } = baseline;
+
+  const keptNonTreeItems = oldGear.items.filter((it) => it.jewelNodeId === undefined);
+  const reqAttrs = { ...skills.maxReq };
+  for (const it of keptNonTreeItems) {
+    if (it.base.type === 'Flask' || it.base.subType === 'Cluster') continue;
+    tallyModsStats([...it.implicits, ...it.explicits], resists, attrs, maxRes);
+    currentSuppress += countSuppressLines([...it.implicits, ...it.explicits]);
+    if (it.base.req.str) reqAttrs.str = Math.max(reqAttrs.str, it.base.req.str);
+    if (it.base.req.dex) reqAttrs.dex = Math.max(reqAttrs.dex, it.base.req.dex);
+    if (it.base.req.int) reqAttrs.int = Math.max(reqAttrs.int, it.base.req.int);
+  }
+
+  const oldByNodeId = new Map<number, GeneratedItem>();
+  for (const it of oldGear.items) {
+    if (it.jewelNodeId !== undefined) oldByNodeId.set(it.jewelNodeId, it);
+  }
+
+  const overcapMargin = isHC ? 20 : 5;
+  const nextJewelMap: Record<number, number> = {};
+  const nextTreeJewels: GeneratedItem[] = [];
+  let nextId = Math.max(0, ...oldGear.items.map((it) => it.id)) + 1;
+  const jewelGearCtx = deriveEquippedGearContext(arch, keptNonTreeItems);
+  const clusterBySocket = new Map((nextTree.clusterJewels ?? []).map((cj) => [cj.socketNodeId, cj]));
+
+  for (const nodeId of nextTree.jewelSockets) {
+    const existing = oldByNodeId.get(nodeId);
+    const cj = clusterBySocket.get(nodeId);
+    if (cj) {
+      const base = data.bases[cj.baseName];
+      if (base) {
+        const id = existing ? existing.id : nextId++;
+        nextTreeJewels.push({
+          id,
+          slot: `Jewel Socket #${nodeId}`,
+          name: cj.name,
+          baseName: cj.baseName,
+          rarity: 'RARE',
+          base,
+          itemLevel: cj.itemLevel,
+          implicits: cj.implicits,
+          explicits: cj.explicits,
+          prefixes: cj.prefixes,
+          suffixes: cj.suffixes,
+          rawText: cj.rawText,
+          jewelNodeId: nodeId,
+        });
+        nextJewelMap[nodeId] = id;
+        continue;
+      }
+    }
+
+    if (existing && existing.base.subType !== 'Cluster') {
+      tallyModsStats([...existing.implicits, ...existing.explicits], resists, attrs, maxRes);
+      nextTreeJewels.push(existing);
+      nextJewelMap[nodeId] = existing.id;
+      continue;
+    }
+
+    const jewelBaseName = pickBaseJewelName(arch);
+    const base = data.bases[jewelBaseName];
+    if (base) {
+      const id = nextId++;
+      const curNeeds = {
+        fire: Math.max(0, maxRes.fire + overcapMargin - resists.fire),
+        cold: Math.max(0, maxRes.cold + overcapMargin - resists.cold),
+        lightning: Math.max(0, maxRes.lightning + overcapMargin - resists.lightning),
+        chaos: Math.max(0, targetChaosRes - resists.chaos),
+        str: Math.max(0, reqAttrs.str - attrs.str),
+        dex: Math.max(0, reqAttrs.dex - attrs.dex),
+        int: Math.max(0, reqAttrs.int - attrs.int),
+        suppress: Math.max(0, suppressTarget - currentSuppress),
+      };
+      const jewel = buildRareItem(
+        id,
+        `Jewel Socket #${nodeId}`,
+        jewelBaseName,
+        base,
+        undefined,
+        data,
+        arch,
+        curNeeds,
+        hasCI,
+        maxRes,
+        rng,
+        { isJewel: true, jewelNodeId: nodeId, gearCtx: jewelGearCtx },
+      );
+      tallyModsStats([...jewel.implicits, ...jewel.explicits], resists, attrs, maxRes);
+      nextTreeJewels.push(jewel);
+      nextJewelMap[nodeId] = id;
+    }
+  }
+
+  const nextItems = [...keptNonTreeItems, ...nextTreeJewels];
+  const nextSlotMap = { ...oldGear.slotMap };
+  const dummyMaxRes = { ...maxRes };
+  const hasArmourAll = ['Helmet', 'Body Armour', 'Gloves', 'Boots'].every((s) => Boolean(nextSlotMap[s]));
+  if (hasArmourMaxResMastery && hasArmourAll) {
+    applyTreeMasteryMaxRes(nextItems, nextSlotMap, dummyMaxRes, false, false);
+  }
+  if (hasValako) {
+    dummyMaxRes.cold = Math.max(dummyMaxRes.cold, dummyMaxRes.fire);
+    dummyMaxRes.lightning = Math.max(dummyMaxRes.lightning, dummyMaxRes.fire);
+  }
+
+  return {
+    items: nextItems,
+    slotMap: nextSlotMap,
+    jewelMap: nextJewelMap,
     resists,
     attributes: attrs,
     requiredAttributes: reqAttrs,

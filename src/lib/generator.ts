@@ -15,7 +15,7 @@ import {
   type GeneratedTree,
 } from './tree.ts';
 import { generateSkills, reconcileSkillsWithGear, rerollSupportGem, type GeneratedSkills } from './skills.ts';
-import { applySocketsToItem, generateGear, getGearSocketSpecs, rerollGearItem, type GeneratedGear, type GeneratedItem } from './items.ts';
+import { generateGear, getGearSocketSpecs, rerollGearItem, syncGearWithNewTree, applySocketsToItem, type GeneratedGear, type GeneratedItem } from './items.ts';
 import { rerollClusterJewelSocket } from './cluster.ts';
 import {
   DEFAULT_CALC_CONFIG,
@@ -487,7 +487,7 @@ export async function rerollBuildSupportGem(
       if (it.base.req.dex) reqAttrs.dex = Math.max(reqAttrs.dex, it.base.req.dex);
       if (it.base.req.int) reqAttrs.int = Math.max(reqAttrs.int, it.base.req.int);
     }
-    if (it.jewelNodeId || it.base.type === 'Flask') return it;
+    if (it.jewelNodeId || it.abyssalParentSlot || it.base.type === 'Flask') return it;
     return applySocketsToItem(it, nextSkills.slotSockets[it.slot]);
   });
 
@@ -504,6 +504,92 @@ export async function rerollBuildSupportGem(
       tree: build.tree,
       skills: nextSkills,
       gear: nextGear,
+    },
+    calcConfig,
+  );
+}
+
+/**
+ * Reroll only the passive tree (and any newly opened/relocated tree jewel sockets)
+ * of an existing GeneratedBuild, leaving archetype, skills, equipment, flasks, and Abyss jewels intact.
+ */
+export async function rerollBuildTree(
+  data: GameData,
+  build: GeneratedBuild,
+  rerollSeed: string,
+  calcConfig?: CalcConfig,
+): Promise<GeneratedBuild> {
+  const rng = new Rng(rerollSeed);
+  const cfg = calcConfig ?? DEFAULT_CALC_CONFIG;
+  const origKey = build.tree.nodes.join(',');
+  const hasTargets = hasActiveTargets(build.archetype.options.targets);
+  const isHC = build.archetype.options.leagueMode === 'hardcore';
+
+  const scoreTreeCand = (cand: {
+    archetype: BuildArchetype;
+    defenses: ProjectedDefenses;
+    offense: ProjectedOffense;
+  }) => {
+    if (hasTargets) {
+      return -evaluateBuildTargets(cand).totalDeficit * 1_000_000;
+    }
+    return isHC
+      ? (cand.defenses.physMaxHit + cand.defenses.eleMaxHit + cand.offense.totalDps * 0.02)
+      : (cand.offense.totalDps + (cand.defenses.maxLife + cand.defenses.maxEs) * 120);
+  };
+
+  let bestAny: { tree: GeneratedTree; gear: GeneratedGear; score: number } | undefined;
+  let bestDistinct: { tree: GeneratedTree; gear: GeneratedGear; score: number } | undefined;
+
+  for (let i = 0; i < 4; i++) {
+    const tryRng = rng.fork(`tree-${i}`);
+    const candTree = generatePassiveTree(
+      data,
+      build.archetype,
+      tryRng,
+      build.skills.maxReq,
+      build.skills.manaReservedPct,
+    );
+    const candGear = syncGearWithNewTree(
+      data,
+      build.archetype,
+      candTree,
+      build.skills,
+      build.gear,
+      tryRng.fork('jewels'),
+    );
+    const addedTreeAttrs = patchTreeAttributes(
+      data,
+      build.archetype,
+      candTree,
+      candGear.requiredAttributes,
+      candGear.attributes,
+    );
+    candGear.attributes.str += addedTreeAttrs.str;
+    candGear.attributes.dex += addedTreeAttrs.dex;
+    candGear.attributes.int += addedTreeAttrs.int;
+
+    const defenses = computeProjectedDefenses(data, build.archetype, candTree, build.skills, candGear, cfg);
+    const offense = computeProjectedOffense(data, build.archetype, candTree, build.skills, candGear, cfg);
+    const score = scoreTreeCand({ archetype: build.archetype, defenses, offense });
+
+    if (!bestAny || score > bestAny.score) {
+      bestAny = { tree: candTree, gear: candGear, score };
+    }
+    if (candTree.nodes.join(',') !== origKey && (!bestDistinct || score > bestDistinct.score)) {
+      bestDistinct = { tree: candTree, gear: candGear, score };
+      if (!hasTargets) break;
+    }
+  }
+
+  const chosen = bestDistinct ?? bestAny!;
+  return finalizeGeneratedBuild(
+    data,
+    {
+      archetype: build.archetype,
+      tree: chosen.tree,
+      skills: build.skills,
+      gear: chosen.gear,
     },
     calcConfig,
   );

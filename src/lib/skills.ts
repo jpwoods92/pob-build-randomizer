@@ -913,7 +913,7 @@ export function reconcileSkillsWithGear(
   };
 
   const nextItems = gear.items.map((it) => {
-    if (it.jewelNodeId || it.base.type === 'Flask') return it;
+    if (it.jewelNodeId || it.abyssalParentSlot || it.base.type === 'Flask') return it;
     return applySocketsToItem(it, slotSockets[it.slot]);
   });
 

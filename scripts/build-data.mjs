@@ -691,6 +691,7 @@ write('mods.json', {
   item: compactMods('ModExplicit.lua', { maxLevel: 86 }),
   flask: compactMods('ModFlask.lua'),
   jewel: compactMods('ModJewel.lua'),
+  abyssJewel: compactMods('ModJewelAbyss.lua'),
 });
 write('uniques.json', buildUniques(bases));
 write('pantheons.json', buildPantheons());

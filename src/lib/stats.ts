@@ -132,6 +132,27 @@ function collectEffectiveKeystones(
   return { keystones, extraKeystoneLines };
 }
 
+function getBeltAbyssEffectMult(gear: GeneratedGear): number {
+  const belt = gear.items.find((i) => i.slot === 'Belt');
+  if (!belt) return 1;
+  let bonus = 0;
+  for (const raw of [...belt.implicits, ...belt.explicits]) {
+    const l = raw.replace(/\{[^}]+\}/g, '');
+    const m = /(\d+)% increased Effect of Socketed Abyss Jewels/i.exec(l);
+    if (m) bonus += Number(m[1]);
+  }
+  return 1 + bonus / 100;
+}
+
+function scaleLineNumbers(line: string, mult: number): string {
+  if (mult <= 1) return line;
+  return line.replace(/(\d+(?:\.\d+)?)(?!\s*(?:seconds?|metres?|secs?))/gi, (m) => {
+    const n = Number(m);
+    if (!Number.isFinite(n)) return m;
+    return Number.isInteger(n) ? String(Math.round(n * mult)) : (n * mult).toFixed(1);
+  });
+}
+
 export function computeProjectedDefenses(
   data: GameData,
   arch: BuildArchetype,
@@ -214,6 +235,9 @@ export function computeProjectedDefenses(
   let lightToCold = 0;
   let lightToChaos = 0;
 
+  const beltAbyssMult = getBeltAbyssEffectMult(gear);
+  const abyssJewelCount = gear.items.filter((i) => i.base.subType === 'Abyss').length;
+
   const parseGlobalLines = (lines: string[], isTree: boolean) => {
     for (const raw of lines) {
       const l = raw.replace(/\{[^}]+\}/g, '');
@@ -222,8 +246,11 @@ export function computeProjectedDefenses(
       const mFlatLife = /^\+(\d+) to maximum Life$/i.exec(l);
       if (mFlatLife) flatLife += Number(mFlatLife[1]);
 
+      const mAbyssLife = /(\d+)% increased maximum Life per Abyss Jewel affecting you/i.exec(l);
+      if (mAbyssLife) incLife += Number(mAbyssLife[1]) * abyssJewelCount;
+
       const mIncLife = /(\d+)% increased maximum Life/i.exec(l);
-      if (mIncLife && !/minions/i.test(l)) incLife += Number(mIncLife[1]);
+      if (mIncLife && !/minions|per abyss jewel/i.test(l)) incLife += Number(mIncLife[1]);
 
       const mMoreLife = /(\d+)% more Maximum Life if you have at least 6 Life Masteries/i.exec(l);
       if (mMoreLife) {
@@ -434,7 +461,10 @@ export function computeProjectedDefenses(
 
   for (const item of gear.items) {
     if (item.base.type === 'Flask') continue;
-    const lines = [...item.implicits, ...item.explicits];
+    const rawLines = [...item.implicits, ...item.explicits];
+    const lines = item.abyssalParentSlot === 'Belt' && beltAbyssMult > 1
+      ? rawLines.map((ln) => scaleLineNumbers(ln, beltAbyssMult))
+      : rawLines;
     const isArmourSlot = Boolean(item.base.armour);
 
     if (isArmourSlot && item.base.armour) {
@@ -742,20 +772,20 @@ export function computeProjectedDefenses(
 }
 
 function isWeaponOrOffhandModCompatible(tl: string, gearCtx: EquippedGearContext): boolean {
-  if (/\btwo handed melee\b/.test(tl) && !gearCtx.isTwoHandedMelee) return false;
-  if (/\btwo handed\b/.test(tl) && !/\btwo handed melee\b/.test(tl) && !gearCtx.isTwoHanded) return false;
-  if (/\bone handed melee\b/.test(tl) && !gearCtx.isOneHandedMelee) return false;
-  if (/\bone handed\b/.test(tl) && !/\bone handed melee\b/.test(tl) && !gearCtx.isOneHanded) return false;
+  if (/(\btwo handed melee\b|to two handed melee weapon attacks)/.test(tl) && !gearCtx.isTwoHandedMelee) return false;
+  if (/(\btwo handed\b|wielding a two handed)/.test(tl) && !/two handed melee/.test(tl) && !gearCtx.isTwoHanded) return false;
+  if (/(\bone handed melee\b|to one handed melee weapon attacks)/.test(tl) && !gearCtx.isOneHandedMelee) return false;
+  if (/(\bone handed\b|wielding a one handed)/.test(tl) && !/one handed melee/.test(tl) && !gearCtx.isOneHanded) return false;
   if (/\bdual wield/.test(tl) && !gearCtx.isDualWield) return false;
   if (/holding a shield|with shields/.test(tl) && !gearCtx.hasShield) return false;
-  if (/wielding a staff|\bstaves\b/.test(tl) && !gearCtx.hasStaff) return false;
-  if (/with bows?\b|with bow skills/.test(tl) && !gearCtx.hasBow) return false;
-  if (/with wands\b/.test(tl) && gearCtx.weaponClass !== 'wand') return false;
-  if (/with claws\b/.test(tl) && gearCtx.weaponClass !== 'claw') return false;
-  if (/with daggers\b/.test(tl) && gearCtx.weaponClass !== 'dagger') return false;
-  if (/with swords\b/.test(tl) && gearCtx.weaponClass !== 'sword') return false;
-  if (/with axes\b/.test(tl) && gearCtx.weaponClass !== 'axe') return false;
-  if (/with maces\b/.test(tl) && gearCtx.weaponClass !== 'mace') return false;
+  if (/wielding a staff|\bstaves\b|\bto staff attacks\b/.test(tl) && !gearCtx.hasStaff) return false;
+  if (/with bows?\b|with bow skills|\bto bow attacks\b/.test(tl) && !gearCtx.hasBow) return false;
+  if (/with wands?\b|\bto wand attacks\b/.test(tl) && gearCtx.weaponClass !== 'wand') return false;
+  if (/with claws?\b|\bto claw attacks\b/.test(tl) && gearCtx.weaponClass !== 'claw') return false;
+  if (/with daggers?\b|\bto dagger attacks\b/.test(tl) && gearCtx.weaponClass !== 'dagger') return false;
+  if (/with swords?\b|\bto sword attacks\b/.test(tl) && gearCtx.weaponClass !== 'sword') return false;
+  if (/with axes?\b|\bto axe attacks\b/.test(tl) && gearCtx.weaponClass !== 'axe') return false;
+  if (/with maces?\b|\bto mace attacks\b/.test(tl) && gearCtx.weaponClass !== 'mace') return false;
   return true;
 }
 
@@ -789,10 +819,17 @@ export function computeProjectedOffense(
 
   const { keystones, extraKeystoneLines } = collectEffectiveKeystones(data, tree, gear);
   const treeLines = [...collectAllocatedTreeLines(data, tree), ...extraKeystoneLines];
+  const beltAbyssMult = getBeltAbyssEffectMult(gear);
+  const abyssJewelCount = gear.items.filter((i) => i.base.subType === 'Abyss').length;
+  const helmGhastlyCount = gear.items.filter((i) => i.abyssalParentSlot === 'Helmet' && i.baseName === 'Ghastly Eye Jewel').length;
   const gearLines: string[] = [];
   for (const item of gear.items) {
     if (item.base.type === 'Flask') continue;
-    gearLines.push(...item.implicits, ...item.explicits);
+    const rawLines = [...item.implicits, ...item.explicits];
+    const lines = item.abyssalParentSlot === 'Belt' && beltAbyssMult > 1
+      ? rawLines.map((ln) => scaleLineNumbers(ln, beltAbyssMult))
+      : rawLines;
+    gearLines.push(...lines);
   }
   const allLines = [...treeLines, ...gearLines];
 
@@ -938,8 +975,16 @@ export function computeProjectedOffense(
     const mDotMulti = /\+(\d+)% to .*damage over time multiplier/i.exec(l);
     if (mDotMulti) dotMultiBonus += Number(mDotMulti[1]);
 
-    const mAdds = /adds (\d+) to (\d+) (fire|cold|lightning|physical|chaos) damage(?: to (spells|attacks))?/i.exec(l);
-    if (mAdds) {
+    const mHelmSpec = /\+(\d+) to maximum number of Raised Spectres per Socketed Ghastly Eye Jewel/i.exec(l);
+    if (mHelmSpec) extraSpectres += Number(mHelmSpec[1]) * helmGhastlyCount;
+
+    const mAbyssPen = /Penetrate (\d+)% Elemental Resistances per Abyss Jewel affecting you/i.exec(l);
+    if (mAbyssPen && arch.elements.some((e) => e === 'fire' || e === 'cold' || e === 'lightning')) {
+      moreTreeGearMult *= 1 + (Number(mAbyssPen[1]) * abyssJewelCount) / 100;
+    }
+
+    const mAdds = /adds (\d+) to (\d+) (fire|cold|lightning|physical|chaos) damage(?: to (?:(?:[a-z ]+?) )?(spells|attacks))?/i.exec(l);
+    if (mAdds && isWeaponOrOffhandModCompatible(tl, gearCtx)) {
       const avg = (Number(mAdds[1]) + Number(mAdds[2])) / 2;
       const elem = mAdds[3].toLowerCase();
       const target = mAdds[4]?.toLowerCase();

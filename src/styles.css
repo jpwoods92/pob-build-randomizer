@@ -1241,6 +1241,41 @@ input[type="range"] {
   box-shadow: var(--shadow);
 }
 
+.tree-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tree-side-title {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.tree-reroll-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.tree-reroll-btn svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
+.card-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .tree-side h3 {
   margin: 0 0 7px;
   font-size: 0.76rem;
