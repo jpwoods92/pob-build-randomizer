@@ -2,7 +2,7 @@ import type { GameData } from './types.ts';
 import type { BuildArchetype } from './archetype.ts';
 import { collectAllocatedTreeLines, extractKeystonesFromLines, type GeneratedTree } from './tree.ts';
 import type { GeneratedSkills } from './skills.ts';
-import type { GeneratedGear } from './items.ts';
+import { deriveEquippedGearContext, type EquippedGearContext, type GeneratedGear } from './items.ts';
 
 export interface CalcConfig {
   useTemporaryBuffs: boolean;     // Fortify, Arctic Armour, Blood Rage, Arcane Surge, Flesh Offering
@@ -741,6 +741,24 @@ export function computeProjectedDefenses(
   };
 }
 
+function isWeaponOrOffhandModCompatible(tl: string, gearCtx: EquippedGearContext): boolean {
+  if (/\btwo handed melee\b/.test(tl) && !gearCtx.isTwoHandedMelee) return false;
+  if (/\btwo handed\b/.test(tl) && !/\btwo handed melee\b/.test(tl) && !gearCtx.isTwoHanded) return false;
+  if (/\bone handed melee\b/.test(tl) && !gearCtx.isOneHandedMelee) return false;
+  if (/\bone handed\b/.test(tl) && !/\bone handed melee\b/.test(tl) && !gearCtx.isOneHanded) return false;
+  if (/\bdual wield/.test(tl) && !gearCtx.isDualWield) return false;
+  if (/holding a shield|with shields/.test(tl) && !gearCtx.hasShield) return false;
+  if (/wielding a staff|\bstaves\b/.test(tl) && !gearCtx.hasStaff) return false;
+  if (/with bows?\b|with bow skills/.test(tl) && !gearCtx.hasBow) return false;
+  if (/with wands\b/.test(tl) && gearCtx.weaponClass !== 'wand') return false;
+  if (/with claws\b/.test(tl) && gearCtx.weaponClass !== 'claw') return false;
+  if (/with daggers\b/.test(tl) && gearCtx.weaponClass !== 'dagger') return false;
+  if (/with swords\b/.test(tl) && gearCtx.weaponClass !== 'sword') return false;
+  if (/with axes\b/.test(tl) && gearCtx.weaponClass !== 'axe') return false;
+  if (/with maces\b/.test(tl) && gearCtx.weaponClass !== 'mace') return false;
+  return true;
+}
+
 export function computeProjectedOffense(
   data: GameData,
   arch: BuildArchetype,
@@ -762,8 +780,10 @@ export function computeProjectedOffense(
     };
   }
 
-  const mainGroup = skills.groups[0];
+  const mainGroup = skills.groups.find((g) => g.includeInFullDps) ?? skills.groups[0];
   const mainGem = mainGroup?.gems[0];
+  const mainSkillName = mainGem?.gem.name ?? arch.mainSkill.name;
+  const gearCtx = deriveEquippedGearContext(arch, gear.items);
   const supports = mainGroup ? mainGroup.gems.slice(1) : [];
   let skillLevel = mainGem?.level ?? 20;
 
@@ -846,22 +866,27 @@ export function computeProjectedOffense(
       }
     }
 
-    const mIncDmg = /(\d+)% increased ([^.]+?damage[^.]*)/i.exec(l);
+    const mIncDmg = /(\d+)% increased ([^.]*?damage[^.]*)/i.exec(l);
     if (mIncDmg) {
       const val = Number(mIncDmg[1]);
       const kind = mIncDmg[2].toLowerCase();
-      if (/taken|reflected/.test(tl)) {
-        // Ignore non-offense damage taken lines
+      if (/taken|reflected/.test(tl) || !isWeaponOrOffhandModCompatible(tl, gearCtx)) {
+        // Ignore mismatched weapon/handedness/shield mods and non-offense damage taken lines
       } else if (tl.includes('minion')) {
         if (arch.damageStyle === 'minion') incDamage += val;
       } else if (tl.includes('totem')) {
         if (arch.damageStyle === 'totem') incDamage += val;
       } else if (tl.includes('trap') || tl.includes('mine')) {
         if (arch.damageStyle === 'trap_mine') incDamage += val;
+      } else if (/damage with hits and ailments|damage with hits\b/.test(tl)) {
+        const arrowOk = !tl.includes('arrows') || gearCtx.hasBow;
+        if (arrowOk && arch.damageStyle !== 'minion') incDamage += val;
       } else if (/with ailments|damage over time|burning/.test(tl)) {
         if (arch.damageStyle === 'dot' || (arch.elements.includes('chaos') && arch.mainSkill.types.includes('Duration'))) incDamage += val;
       } else if (/spell damage/.test(tl)) {
         if (isSpellMain && arch.damageStyle !== 'minion') incDamage += val;
+      } else if (/two handed|one handed|dual wield|holding a shield|wielding a staff|\bstaves\b/.test(tl)) {
+        if (arch.damageStyle !== 'minion') incDamage += val;
       } else if (/physical|fire|cold|lightning|chaos|elemental|projectile|area|melee|wand|bow|sword|axe|mace|staff|claw|dagger/.test(tl)) {
         const eleHit = arch.elements.some((e) => tl.includes(e)) || (tl.includes('elemental') && arch.elements.some((e) => e === 'fire' || e === 'cold' || e === 'lightning'));
         const kwHit = arch.statKeywords.some((kw) => tl.includes(kw)) || tl.includes(arch.weaponClass);
@@ -875,7 +900,7 @@ export function computeProjectedOffense(
     }
 
     const mAtkSpd = /(\d+)% increased attack speed/i.exec(l);
-    if (mAtkSpd && !/minion/.test(tl)) incAtkSpeed += Number(mAtkSpd[1]);
+    if (mAtkSpd && !/minion/.test(tl) && isWeaponOrOffhandModCompatible(tl, gearCtx)) incAtkSpeed += Number(mAtkSpd[1]);
 
     const mMinionSpd = /minions have (\d+)% increased (?:attack(?: and cast)?|cast) speed/i.exec(l);
     if (mMinionSpd) minionIncSpeed += Number(mMinionSpd[1]);
@@ -905,10 +930,10 @@ export function computeProjectedOffense(
     if (mCastSpd && !/minion/.test(tl)) incCastSpeed += Number(mCastSpd[1]);
 
     const mCrit = /(\d+)% increased (?:global )?critical strike chance/i.exec(l);
-    if (mCrit && !/minion/.test(tl)) incCrit += Number(mCrit[1]);
+    if (mCrit && !/minion/.test(tl) && isWeaponOrOffhandModCompatible(tl, gearCtx)) incCrit += Number(mCrit[1]);
 
     const mMulti = /\+(\d+)% to (?:global )?critical strike multiplier/i.exec(l);
-    if (mMulti) critMultiBonus += Number(mMulti[1]);
+    if (mMulti && isWeaponOrOffhandModCompatible(tl, gearCtx)) critMultiBonus += Number(mMulti[1]);
 
     const mDotMulti = /\+(\d+)% to .*damage over time multiplier/i.exec(l);
     if (mDotMulti) dotMultiBonus += Number(mDotMulti[1]);
@@ -981,6 +1006,20 @@ export function computeProjectedOffense(
   const lvlScale = Math.pow(1.11, skillLevel - 20);
   const gemQualityBonus = 20;
   incDamage = Math.max(incDamage + gemQualityBonus, Math.round(arch.options.level * 1.5));
+
+  const hasBuffGem = (name: string) => activeGemNames.has(name) && mainSkillName !== name;
+  if (calcConfig.useTemporaryBuffs) {
+    if (!mainSkillName.startsWith('Smite') && (hasBuffGem('Smite') || hasBuffGem('Smite of Divine Judgement'))) {
+      if (isAttackMain) addedFlatAttack += 115;
+      else if (arch.damageStyle === 'minion') addedFlatMinion += 115;
+    }
+    if (hasBuffGem('Flame Wall') && gearCtx.isProjectileSkill) {
+      if (isAttackMain) addedFlatAttack += 110;
+      else if (isSpellMain) addedFlatSpell += 110;
+    }
+    if (hasBuffGem('Sigil of Power') && isSpellMain) addedFlatSpell += 120;
+    if (arch.damageStyle === 'minion' && hasBuffGem('Summon Carrion Golem')) addedFlatMinion += 45;
+  }
 
   let baseHit = 0;
   let hitsPerSec = 1;
@@ -1111,7 +1150,7 @@ export function computeProjectedOffense(
     moreMult *= 1.14;
   }
   if (calcConfig.useTemporaryBuffs) {
-    if (activeGemNames.has('Blood Rage')) {
+    if (hasBuffGem('Blood Rage')) {
       if (calcConfig.frenzyCharges) {
         hitsPerSec *= 1.15;
       } else {
@@ -1119,7 +1158,26 @@ export function computeProjectedOffense(
         moreMult *= 1.12;
       }
     }
-    if (activeGemNames.has('Arcane Surge')) { hitsPerSec *= 1.12; moreMult *= 1.20; }
+    if (hasBuffGem('Arcane Surge')) { hitsPerSec *= 1.12; moreMult *= 1.20; }
+    // Dual-role main/buff skills (must never self-buff when used as the main skill)
+    if (!mainSkillName.startsWith('Righteous Fire') && isSpellMain && arch.damageStyle !== 'minion') {
+      if (hasBuffGem('Righteous Fire')) moreMult *= 1.39;
+      if (hasBuffGem('Righteous Fire of Arcane Devotion')) hitsPerSec *= 1.25;
+    }
+    if (hasBuffGem('Wave of Conviction') && arch.elements.some((e) => e === 'fire' || e === 'cold' || e === 'lightning')) {
+      moreMult *= 1.15;
+    }
+    if (hasBuffGem('Hydrosphere') && (arch.elements.includes('cold') || arch.elements.includes('lightning'))) {
+      moreMult *= 1.12;
+    }
+    if (hasBuffGem('Frost Shield') && arch.critMode === 'crit') incCrit += 60;
+    if (hasBuffGem('Bear Trap') && (arch.damageStyle === 'dot' || arch.damageStyle === 'trap_mine')) moreMult *= 1.18;
+    if (hasBuffGem('Withering Step') && arch.elements.includes('chaos')) moreMult *= 1.25;
+    if (arch.damageStyle !== 'minion') {
+      if (hasBuffGem('Summon Flame Golem')) incDamage += 20;
+      if (hasBuffGem('Summon Ice Golem')) incCrit += 30;
+      if (hasBuffGem('Summon Lightning Golem')) hitsPerSec *= 1.09;
+    }
   }
   if (calcConfig.cursesActive) {
     if (activeGemNames.has("Assassin's Mark")) { incCrit += 90; critMultiBonus += 45; }

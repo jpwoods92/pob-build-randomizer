@@ -15,7 +15,14 @@ import {
   rerollBuildSupportGem,
   serializeTargetsKey,
 } from '../lib/generator.ts';
-import { canSupportSkill, isMandatoryTotemSupport } from '../lib/skills.ts';
+import { canSupportSkill, isMandatoryTotemSupport, reconcileSkillsWithGear } from '../lib/skills.ts';
+import {
+  deriveEquippedGearContext,
+  getBaseSocketCap,
+  getItemSocketSpec,
+  getUniqueActiveVariantLines,
+  type GeneratedItem,
+} from '../lib/items.ts';
 import { extractKeystonesFromLines, isKeystoneNameAllowed } from '../lib/tree.ts';
 import {
   DEFAULT_CALC_CONFIG,
@@ -24,7 +31,8 @@ import {
   computeProjectedOffense,
 } from '../lib/stats.ts';
 import { getPoeWikiGemUrl, getPoeWikiItemUrl } from '../lib/pob-export.ts';
-import type { BuildOptions } from '../lib/archetype.ts';
+import { pickArchetype, type BuildOptions } from '../lib/archetype.ts';
+import { Rng } from '../lib/rng.ts';
 import { parseGameVersionsLua } from '../../scripts/pob-version.mjs';
 import {
   buildOptionsSignature,
@@ -1153,4 +1161,310 @@ test('CalcConfig toggles (unbuffed, flasks, guard skills, charges, conditions) s
 
   const withFrenzy = await recomputeBuildWithCalcConfig(data, unbuffed, { ...UNBUFFED_CALC_CONFIG, frenzyCharges: true });
   assert.ok(withFrenzy.offense.totalDps > unbuffed.offense.totalDps, 'Frenzy charges should increase DPS');
+});
+
+test('rare gear and jewel mods strictly match equipped weapon, handedness, shield, element, and body armour', async () => {
+  let bowBuild: Awaited<ReturnType<typeof generateBuild>> | undefined;
+  let twoHandMeleeBuild: Awaited<ReturnType<typeof generateBuild>> | undefined;
+  let shieldBuild: Awaited<ReturnType<typeof generateBuild>> | undefined;
+
+  for (let i = 0; i < 36; i++) {
+    const b = await generateBuild(data, baseOptions({
+      seed: `gear-relevance-${i}`,
+      economy: i % 2 === 0 ? 'trade' : 'ssf',
+      damageStyle: i < 12 ? 'attack' : 'random',
+    }));
+    const gearCtx = deriveEquippedGearContext(b.archetype, b.gear.items);
+    if (gearCtx.hasBow && !bowBuild) bowBuild = b;
+    if (gearCtx.isTwoHandedMelee && !twoHandMeleeBuild) twoHandMeleeBuild = b;
+    if (gearCtx.hasShield && b.archetype.damageStyle === 'attack' && !shieldBuild) shieldBuild = b;
+
+    for (const it of b.gear.items) {
+      if (it.rarity !== 'RARE' || it.base.weapon || it.base.type === 'Flask' || it.base.subType === 'Cluster') continue;
+      for (const line of [...it.implicits, ...it.explicits]) {
+        const tl = line.toLowerCase();
+        if (gearCtx.isTwoHanded) {
+          assert.ok(!/\bwith one handed\b/.test(tl), `Two-handed build ${b.archetype.title} rolled 1H mod "${line}" on ${it.name}`);
+        }
+        if (!gearCtx.isTwoHandedMelee) {
+          assert.ok(!/\bwith two handed melee\b/.test(tl), `Non-2H-melee build ${b.archetype.title} rolled 2H melee mod "${line}" on ${it.name}`);
+        }
+        if (!gearCtx.isTwoHanded) {
+          assert.ok(!/\bwith two handed weapons\b/.test(tl), `One-handed build ${b.archetype.title} rolled 2H mod "${line}" on ${it.name}`);
+        }
+        if (!gearCtx.isDualWield) {
+          assert.ok(!/\bwhile dual wielding\b/.test(tl), `Non-DW build ${b.archetype.title} rolled DW mod "${line}" on ${it.name}`);
+        }
+        if (!gearCtx.hasShield) {
+          assert.ok(!/\bwhile holding a shield|from equipped shield\b/.test(tl), `Non-shield build ${b.archetype.title} rolled shield mod "${line}" on ${it.name}`);
+        }
+        if (!gearCtx.hasBow) {
+          assert.ok(!/\bwith bows?\b|\bwith bow skills\b/.test(tl), `Non-bow build ${b.archetype.title} rolled bow mod "${line}" on ${it.name}`);
+        }
+        if (!gearCtx.hasStaff) {
+          assert.ok(!/\bwith staves\b|\bwhile wielding a staff\b/.test(tl), `Non-staff build ${b.archetype.title} rolled staff mod "${line}" on ${it.name}`);
+        }
+        if (/energy shield from equipped body armour/.test(tl)) {
+          assert.ok(
+            gearCtx.bodyHasEs && b.archetype.defenseStyle !== 'life',
+            `Build ${b.archetype.title} (${b.archetype.defenseStyle}) rolled Body ES jewel mod without ES Body Armour`,
+          );
+        }
+        if (it.jewelNodeId) {
+          const mEle = /\bwith (fire|cold|lightning|chaos|physical) skills\b/.exec(tl);
+          if (mEle && b.archetype.damageStyle !== 'minion') {
+            assert.ok(
+              b.archetype.elements.includes(mEle[1] as typeof b.archetype.elements[number]),
+              `Jewel rolled mismatched element mod "${line}" for ${b.archetype.title} (${b.archetype.elements.join(',')})`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  assert.ok(bowBuild, 'Expected to generate a Bow build');
+  assert.ok(twoHandMeleeBuild, 'Expected to generate a Two-Handed Melee build');
+  assert.ok(shieldBuild, 'Expected to generate a 1H+Shield attack build');
+
+  // Verify stats.ts credits generic Two Handed damage mods for Bows while ignoring 1H and 2H Melee mods
+  const bowJewel = bowBuild.gear.items.find((it) => it.jewelNodeId);
+  assert.ok(bowJewel, 'Bow build should have at least one socketed jewel');
+  const withMod = (modLine: string) => ({
+    ...bowBuild!.gear,
+    items: bowBuild!.gear.items.map((it) =>
+      it.id === bowJewel!.id ? { ...it, explicits: [...it.explicits, modLine] } : it,
+    ),
+  });
+  const baseBowOff = computeProjectedOffense(data, bowBuild.archetype, bowBuild.tree, bowBuild.skills, bowBuild.gear);
+  const twoHandBowOff = computeProjectedOffense(data, bowBuild.archetype, bowBuild.tree, bowBuild.skills, withMod('14% increased Damage with Two Handed Weapons'));
+  const oneHandBowOff = computeProjectedOffense(data, bowBuild.archetype, bowBuild.tree, bowBuild.skills, withMod('14% increased Damage with One Handed Weapons'));
+  const twoHandMeleeBowOff = computeProjectedOffense(data, bowBuild.archetype, bowBuild.tree, bowBuild.skills, withMod('14% increased Damage with Two Handed Melee Weapons'));
+
+  assert.equal(twoHandBowOff.incDamagePct, baseBowOff.incDamagePct + 14);
+  assert.equal(oneHandBowOff.incDamagePct, baseBowOff.incDamagePct);
+  assert.equal(twoHandMeleeBowOff.incDamagePct, baseBowOff.incDamagePct);
+});
+
+test('late-game 2H weapons have 6 sockets and unique socket oddities reconcile skill groups and items', async () => {
+  assert.equal(getBaseSocketCap('Bow', 92), 6);
+  assert.equal(getBaseSocketCap('Staff', 92), 6);
+  assert.equal(getBaseSocketCap('Two Handed Sword', 92), 6);
+  assert.equal(getBaseSocketCap('Bow', 35), 4);
+  assert.equal(getBaseSocketCap('Shield', 92), 3);
+  assert.equal(getBaseSocketCap('Quiver', 92), 0);
+
+  let twoHandBuild: Awaited<ReturnType<typeof generateBuild>> | undefined;
+  let bowBuild: Awaited<ReturnType<typeof generateBuild>> | undefined;
+  for (let i = 0; i < 36 && (!twoHandBuild || !bowBuild); i++) {
+    const b = await generateBuild(data, baseOptions({
+      seed: `sock-2h-${i}`,
+      economy: 'trade',
+      damageStyle: 'attack',
+    }));
+    const w1 = b.gear.items.find((it) => it.slot === 'Weapon 1');
+    if (!w1) continue;
+    const spec = getItemSocketSpec(w1.base, [...w1.implicits, ...w1.explicits], b.archetype.options.level, w1.rarity === 'UNIQUE' ? w1.name : undefined);
+    if (b.archetype.weaponSetup === 'bow_quiver' && !bowBuild) bowBuild = b;
+    if ((b.archetype.weaponSetup === 'two_hand' || b.archetype.weaponSetup === 'bow_quiver' || b.archetype.weaponSetup === 'staff') && spec.maxGemSockets === 6) {
+      assert.ok(w1.sockets, `Late-game 2H weapon ${w1.name} should have sockets`);
+      const gemSocketCount = w1.sockets.split(/[\s-]+/).filter((t) => t !== 'A').length;
+      assert.equal(gemSocketCount, 6, `Late-game 2H weapon ${w1.name} should have 6 gem sockets, got "${w1.sockets}"`);
+      if (!twoHandBuild) twoHandBuild = b;
+    }
+  }
+  assert.ok(twoHandBuild && bowBuild, 'Expected 2H and Bow builds at level 92');
+
+  const makeUniqueSlotItem = (uniqueName: string, slot: string, id: number): GeneratedItem => {
+    const u = data.uniques.find((x) => x.name === uniqueName);
+    assert.ok(u, `Unique "${uniqueName}" should exist in uniques.json`);
+    const base = data.bases[u!.base]
+      ?? Object.values(data.bases).find((b) => b.type === u!.type)!;
+    const baseName = data.bases[u!.base] ? u!.base : (Object.entries(data.bases).find(([, b]) => b === base)?.[0] ?? u!.base);
+    const { implicits: rawImp, explicits: rawExp } = getUniqueActiveVariantLines(u!);
+    const cleanMod = (l: string) => l.replace(/\{[^}]+\}/g, '').replace(/\((-?\d+)-(-?\d+)\)/g, '$1').trim();
+    const implicits = rawImp.map(cleanMod);
+    const explicits = rawExp.map(cleanMod);
+    return {
+      id,
+      slot,
+      rarity: 'UNIQUE',
+      name: u!.name,
+      baseName,
+      base,
+      itemLevel: 85,
+      quality: 20,
+      implicits,
+      prefixes: [],
+      suffixes: [],
+      explicits,
+      rawText: `Rarity: UNIQUE\n${u!.name}\n${baseName}\nImplicits: ${implicits.length}\n${[...implicits, ...explicits].join('\n')}`,
+    };
+  };
+
+  // 1) Kaom's Heart (0S Chest) + Kaom's Roots (0S Boots) + Crest of Desire (1S Helmet) on a 6S-bow build
+  const swapGearItems = twoHandBuild.gear.items.map((it) => {
+    if (it.slot === 'Body Armour') return makeUniqueSlotItem("Kaom's Heart", 'Body Armour', it.id);
+    if (it.slot === 'Boots') return makeUniqueSlotItem("Kaom's Roots", 'Boots', it.id);
+    if (it.slot === 'Helmet') return makeUniqueSlotItem('Crest of Desire', 'Helmet', it.id);
+    return it;
+  });
+  const kaomRes = reconcileSkillsWithGear(data, twoHandBuild.archetype, twoHandBuild.skills, {
+    ...twoHandBuild.gear,
+    items: swapGearItems,
+  });
+  const kaomBody = kaomRes.gear.items.find((it) => it.slot === 'Body Armour')!;
+  const kaomBoots = kaomRes.gear.items.find((it) => it.slot === 'Boots')!;
+  const crestHelm = kaomRes.gear.items.find((it) => it.slot === 'Helmet')!;
+  const kaomW1 = kaomRes.gear.items.find((it) => it.slot === 'Weapon 1')!;
+  const mainGrpAfterKaom = kaomRes.skills.groups.find((g) => g.includeInFullDps)!;
+
+  assert.equal(kaomBody.sockets, undefined);
+  assert.equal(kaomRes.skills.slotSockets['Body Armour'], undefined);
+  assert.equal(kaomBoots.sockets, undefined);
+  assert.equal(kaomRes.skills.slotSockets['Boots'], undefined);
+  assert.equal(mainGrpAfterKaom.slot, 'Weapon 1', "Kaom's Heart should relocate 6L main skill to 6S 2H Weapon 1");
+  assert.equal(kaomW1.sockets, kaomRes.skills.slotSockets['Weapon 1']);
+  assert.equal(crestHelm.sockets, kaomRes.skills.slotSockets['Helmet']);
+  const helmGroupGems = kaomRes.skills.groups.filter((g) => g.slot === 'Helmet').reduce((s, g) => s + g.gems.length, 0);
+  assert.ok(helmGroupGems <= 1, `Crest of Desire (1S) must hold at most 1 gem, got ${helmGroupGems}`);
+
+  // 2) Maloney's Mechanism (3S Quiver) & Ornate Quiver (1S Quiver)
+  const maloneyGearItems = bowBuild.gear.items.map((it) =>
+    it.slot === 'Weapon 2' ? makeUniqueSlotItem("Maloney's Mechanism", 'Weapon 2', it.id) : it,
+  );
+  const maloneyRes = reconcileSkillsWithGear(data, bowBuild.archetype, bowBuild.skills, {
+    ...bowBuild.gear,
+    items: maloneyGearItems,
+  });
+  const maloneyW2 = maloneyRes.gear.items.find((it) => it.slot === 'Weapon 2')!;
+  assert.equal(maloneyW2.sockets, maloneyRes.skills.slotSockets['Weapon 2']);
+  assert.equal(maloneyW2.sockets?.split(/[\s-]+/).length, 3, "Maloney's Mechanism should have 3 gem sockets");
+  assert.ok(maloneyRes.skills.groups.some((g) => g.slot === 'Weapon 2'), "Maloney's Mechanism should be populated with a skill group");
+
+  const ornateBase = data.bases['Ornate Quiver'];
+  assert.ok(ornateBase && ornateBase.type === 'Quiver', 'Ornate Quiver base should exist');
+  const ornateGearItems = bowBuild.gear.items.map((it) =>
+    it.slot === 'Weapon 2'
+      ? {
+          ...it,
+          rarity: 'RARE' as const,
+          name: 'Test Ornate Quiver',
+          baseName: 'Ornate Quiver',
+          base: ornateBase!,
+          implicits: ornateBase!.implicit ? ornateBase!.implicit.split('\n').filter(Boolean) : [],
+          explicits: ['+60 to maximum Life'],
+        }
+      : it,
+  );
+  const ornateRes = reconcileSkillsWithGear(data, bowBuild.archetype, bowBuild.skills, {
+    ...bowBuild.gear,
+    items: ornateGearItems,
+  });
+  const ornateW2 = ornateRes.gear.items.find((it) => it.slot === 'Weapon 2')!;
+  assert.equal(ornateW2.sockets, ornateRes.skills.slotSockets['Weapon 2']);
+  assert.equal(ornateW2.sockets?.split(/[\s-]+/).length, 1, 'Ornate Quiver should have 1 gem socket');
+  assert.ok(ornateRes.skills.groups.some((g) => g.slot === 'Weapon 2'), 'Ornate Quiver 1S should receive a utility gem');
+
+  // 3) Abyssal-socket items (Shroud of the Lightless & Wraithlord)
+  const abyssGearItems = twoHandBuild.gear.items.map((it) => {
+    if (it.slot === 'Body Armour') return makeUniqueSlotItem('Shroud of the Lightless', 'Body Armour', it.id);
+    if (it.slot === 'Helmet') return makeUniqueSlotItem('Wraithlord', 'Helmet', it.id);
+    return it;
+  });
+  const abyssRes = reconcileSkillsWithGear(data, twoHandBuild.archetype, twoHandBuild.skills, {
+    ...twoHandBuild.gear,
+    items: abyssGearItems,
+  });
+  const shroud = abyssRes.gear.items.find((it) => it.slot === 'Body Armour')!;
+  const wraith = abyssRes.gear.items.find((it) => it.slot === 'Helmet')!;
+  assert.equal(shroud.sockets, abyssRes.skills.slotSockets['Body Armour']);
+  assert.ok(shroud.sockets?.includes('A'), `Shroud of the Lightless should preserve Abyssal socket token, got "${shroud.sockets}"`);
+  assert.equal(wraith.sockets, 'A A A A');
+  assert.equal(abyssRes.skills.slotSockets['Helmet'], 'A A A A');
+  assert.ok(abyssRes.skills.groups.every((g) => g.slot !== 'Helmet'), '0 gem socket Wraithlord must not hold skill gems');
+});
+
+test('dual-role skills (Righteous Fire, Smite, Flame Wall) act as main skills or synergy buffs without self-buffing', async () => {
+  // 1) Righteous Fire is selectable as a main skill and never pairs with ES/CI
+  let rfArch: ReturnType<typeof pickArchetype> | undefined;
+  for (let i = 0; i < 400; i++) {
+    const seed = `rf-main-${i}`;
+    const candidate = pickArchetype(data, baseOptions({
+      seed,
+      classId: 5, // Templar
+      damageStyle: 'dot',
+      defenseStyle: 'random',
+    }), new Rng(seed));
+    if (candidate.mainSkill.name.startsWith('Righteous Fire')) {
+      rfArch = candidate;
+      break;
+    }
+  }
+  assert.ok(rfArch, 'Expected Righteous Fire to be selectable as a main skill');
+  assert.notEqual(rfArch.defenseStyle, 'es', 'Righteous Fire main build must never roll ES defense style');
+  assert.equal(isKeystoneNameAllowed('Chaos Inoculation', rfArch, 60), false, 'Righteous Fire main build must forbid Chaos Inoculation');
+
+  const rfBuild = await generateBuild(data, rfArch.options);
+  const rfOnlySkills = { ...rfBuild.skills, groups: [rfBuild.skills.groups[0]] };
+  const rfNoTemp = computeProjectedOffense(data, rfBuild.archetype, rfBuild.tree, rfOnlySkills, rfBuild.gear, { ...DEFAULT_CALC_CONFIG, useTemporaryBuffs: false });
+  const rfWithTemp = computeProjectedOffense(data, rfBuild.archetype, rfBuild.tree, rfOnlySkills, rfBuild.gear, { ...DEFAULT_CALC_CONFIG, useTemporaryBuffs: true });
+  assert.equal(rfWithTemp.totalDps, rfNoTemp.totalDps, 'Righteous Fire must not self-buff when it is the main skill');
+
+  // 2) Righteous Fire boosts a non-ES spell main skill when socketed as a buff
+  let spellBuild: Awaited<ReturnType<typeof generateBuild>> | undefined;
+  for (let i = 0; i < 20; i++) {
+    const b = await generateBuild(data, baseOptions({ seed: `rf-buff-${i}`, damageStyle: 'spell', defenseStyle: 'life' }));
+    if (!b.archetype.mainSkill.name.startsWith('Righteous Fire')) {
+      spellBuild = b;
+      break;
+    }
+  }
+  assert.ok(spellBuild);
+  const rfGem = data.gems.find((g) => g.name === 'Righteous Fire' && !g.support)!;
+  const spellWithRfBuff = {
+    ...spellBuild.skills,
+    groups: [
+      spellBuild.skills.groups[0],
+      { label: 'Synergy Buff', slot: 'Weapon 2', enabled: true, includeInFullDps: false, gems: [{ gem: rfGem, level: 20, quality: 20, enabled: true }] },
+    ],
+  };
+  const spellOffOff = computeProjectedOffense(data, spellBuild.archetype, spellBuild.tree, spellWithRfBuff, spellBuild.gear, { ...DEFAULT_CALC_CONFIG, useTemporaryBuffs: false });
+  const spellOffOn = computeProjectedOffense(data, spellBuild.archetype, spellBuild.tree, spellWithRfBuff, spellBuild.gear, { ...DEFAULT_CALC_CONFIG, useTemporaryBuffs: true });
+  assert.ok(spellOffOn.totalDps > spellOffOff.totalDps, 'Righteous Fire buff should increase non-ES spell DPS when temporary buffs are active');
+
+  // 3) Smite boosts an attack build & Flame Wall boosts a bow/projectile build as synergy buffs
+  const atkBuild = await generateBuild(data, baseOptions({ seed: 'smite-buff-1', damageStyle: 'attack', defenseStyle: 'life' }));
+  const smiteGem = data.gems.find((g) => g.name === 'Smite' && !g.support)!;
+  const atkWithSmite = {
+    ...atkBuild.skills,
+    groups: [
+      atkBuild.skills.groups[0],
+      { label: 'Synergy Buff', slot: 'Weapon 2', enabled: true, includeInFullDps: false, gems: [{ gem: smiteGem, level: 20, quality: 20, enabled: true }] },
+    ],
+  };
+  const atkOffOff = computeProjectedOffense(data, atkBuild.archetype, atkBuild.tree, atkWithSmite, atkBuild.gear, { ...DEFAULT_CALC_CONFIG, useTemporaryBuffs: false });
+  const atkOffOn = computeProjectedOffense(data, atkBuild.archetype, atkBuild.tree, atkWithSmite, atkBuild.gear, { ...DEFAULT_CALC_CONFIG, useTemporaryBuffs: true });
+  assert.ok(atkOffOn.totalDps > atkOffOff.totalDps, 'Smite buff should increase attack DPS when temporary buffs are active');
+
+  let projBuild: Awaited<ReturnType<typeof generateBuild>> | undefined;
+  for (let i = 0; i < 20; i++) {
+    const b = await generateBuild(data, baseOptions({ seed: `fw-proj-${i}`, classId: 2, damageStyle: 'attack', defenseStyle: 'life' }));
+    if (deriveEquippedGearContext(b.archetype, b.gear.items).isProjectileSkill) {
+      projBuild = b;
+      break;
+    }
+  }
+  assert.ok(projBuild, 'Expected a projectile attack build');
+  const fwGem = data.gems.find((g) => g.name === 'Flame Wall' && !g.support)!;
+  const projWithFw = {
+    ...projBuild.skills,
+    groups: [
+      projBuild.skills.groups[0],
+      { label: 'Synergy Buff', slot: 'Weapon 1', enabled: true, includeInFullDps: false, gems: [{ gem: fwGem, level: 20, quality: 20, enabled: true }] },
+    ],
+  };
+  const projOffOff = computeProjectedOffense(data, projBuild.archetype, projBuild.tree, projWithFw, projBuild.gear, { ...DEFAULT_CALC_CONFIG, useTemporaryBuffs: false });
+  const projOffOn = computeProjectedOffense(data, projBuild.archetype, projBuild.tree, projWithFw, projBuild.gear, { ...DEFAULT_CALC_CONFIG, useTemporaryBuffs: true });
+  assert.ok(projOffOn.totalDps > projOffOff.totalDps, 'Flame Wall buff should increase projectile DPS when temporary buffs are active');
 });

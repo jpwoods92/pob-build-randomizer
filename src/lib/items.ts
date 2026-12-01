@@ -118,6 +118,245 @@ function capWord(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+const TWO_HANDED_WEAPON_TYPES = new Set([
+  'Bow',
+  'Staff',
+  'Warstaff',
+  'Two Handed Sword',
+  'Two Handed Axe',
+  'Two Handed Mace',
+]);
+
+export function isTwoHandedWeaponType(type: string): boolean {
+  return TWO_HANDED_WEAPON_TYPES.has(type);
+}
+
+export interface ItemSocketSpec {
+  maxGemSockets: number;
+  abyssalSockets: number;
+  fixedColor?: 'W';
+  linkedByDefault?: boolean;
+}
+
+export function getBaseSocketCap(type: string, level: number): number {
+  if (type === 'Body Armour') return 6;
+  if (TWO_HANDED_WEAPON_TYPES.has(type)) return level >= 50 ? 6 : 4;
+  if (type === 'Helmet' || type === 'Gloves' || type === 'Boots') return 4;
+  if (
+    type === 'One Handed Sword'
+    || type === 'Thrusting One Handed Sword'
+    || type === 'One Handed Axe'
+    || type === 'One Handed Mace'
+    || type === 'Claw'
+    || type === 'Dagger'
+    || type === 'Rune Dagger'
+    || type === 'Sceptre'
+    || type === 'Wand'
+    || type === 'Shield'
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+/**
+ * Derive gem-socket and Abyssal-socket capacity for an item base + its active mod lines
+ * (accounting for 0-socket uniques like Kaom's Heart, Abyssal sockets, Unset/Ornate items,
+ * and 6-socket late-game two-handed weapons).
+ */
+export function getItemSocketSpec(
+  base: BaseData,
+  cleanLines: string[],
+  level: number,
+  uniqueName?: string,
+): ItemSocketSpec {
+  const baseCap = getBaseSocketCap(base.type, level);
+  let abyssalSockets = 0;
+  let explicitGemSockets = 0;
+  let hasNoSockets = false;
+  let noNonAbyssal = false;
+
+  for (const raw of cleanLines) {
+    const l = raw.replace(/\{[^}]+\}/g, '').trim();
+    if (/has no sockets/i.test(l)) hasNoSockets = true;
+    if (/cannot have non-abyssal sockets/i.test(l)) noNonAbyssal = true;
+    const mAbyss = /has (\d+) abyssal sockets?/i.exec(l);
+    if (mAbyss) abyssalSockets += Number(mAbyss[1]);
+    const mSock = /has (\d+) sockets?\b(?!.*abyssal)/i.exec(l);
+    if (mSock) explicitGemSockets += Number(mSock[1]);
+  }
+
+  let maxGemSockets: number;
+  if (hasNoSockets) {
+    maxGemSockets = 0;
+    abyssalSockets = 0;
+  } else if (noNonAbyssal) {
+    maxGemSockets = 0;
+  } else if (explicitGemSockets > 0) {
+    maxGemSockets = explicitGemSockets;
+  } else {
+    maxGemSockets = Math.max(0, baseCap - abyssalSockets);
+  }
+
+  const isTabula = uniqueName === 'Tabula Rasa';
+  const isSquire = uniqueName === 'The Squire';
+  return {
+    maxGemSockets,
+    abyssalSockets,
+    fixedColor: isTabula || isSquire ? 'W' : undefined,
+    linkedByDefault: isTabula,
+  };
+}
+
+export function getGearSocketSpecs(gear: GeneratedGear, level: number): Record<string, ItemSocketSpec> {
+  const out: Record<string, ItemSocketSpec> = {};
+  for (const it of gear.items) {
+    if (it.jewelNodeId || it.base.type === 'Flask') continue;
+    out[it.slot] = getItemSocketSpec(
+      it.base,
+      [...it.implicits, ...it.explicits],
+      level,
+      it.rarity === 'UNIQUE' ? it.name : undefined,
+    );
+  }
+  return out;
+}
+
+export function formatItemSockets(
+  spec: ItemSocketSpec,
+  preferredColors: string[] = [],
+  linkedCount = 0,
+  fallbackColor = 'R',
+): string | undefined {
+  if (spec.maxGemSockets <= 0 && spec.abyssalSockets <= 0) return undefined;
+  const gemTokens: string[] = [];
+  for (let i = 0; i < spec.maxGemSockets; i++) {
+    gemTokens.push(spec.fixedColor ?? preferredColors[i] ?? fallbackColor);
+  }
+  const actualLink = spec.linkedByDefault
+    ? gemTokens.length
+    : Math.min(gemTokens.length, Math.max(0, linkedCount));
+  const parts: string[] = [];
+  if (gemTokens.length > 0) {
+    if (actualLink >= 2) {
+      parts.push(gemTokens.slice(0, actualLink).join('-'));
+      for (let i = actualLink; i < gemTokens.length; i++) parts.push(gemTokens[i]);
+    } else {
+      parts.push(...gemTokens);
+    }
+  }
+  for (let i = 0; i < spec.abyssalSockets; i++) parts.push('A');
+  return parts.length > 0 ? parts.join(' ') : undefined;
+}
+
+export function applySocketsToItem(item: GeneratedItem, sockets: string | undefined): GeneratedItem {
+  if (item.sockets === sockets) return item;
+  let nextRawText = item.rawText;
+  if (sockets) {
+    nextRawText = /^Sockets:/m.test(nextRawText)
+      ? nextRawText.replace(/^Sockets:.*$/m, `Sockets: ${sockets}`)
+      : nextRawText.replace(/^Implicits:/m, `Sockets: ${sockets}\nImplicits:`);
+  } else {
+    nextRawText = nextRawText.replace(/^Sockets:.*\n?/m, '');
+  }
+  return { ...item, sockets, rawText: nextRawText };
+}
+
+export interface EquippedGearContext {
+  weaponSetup: BuildArchetype['weaponSetup'];
+  weaponClass: BuildArchetype['weaponClass'];
+  isTwoHanded: boolean;
+  isTwoHandedMelee: boolean;
+  isOneHanded: boolean;
+  isOneHandedMelee: boolean;
+  isDualWield: boolean;
+  hasShield: boolean;
+  hasQuiver: boolean;
+  hasStaff: boolean;
+  hasBow: boolean;
+  isMeleeSkill: boolean;
+  isProjectileSkill: boolean;
+  bodyHasEs: boolean;
+  bodyHasArmour: boolean;
+  bodyHasEvasion: boolean;
+}
+
+function weaponClassFromBaseType(type: string, fallback: BuildArchetype['weaponClass']): BuildArchetype['weaponClass'] {
+  if (type === 'Bow') return 'bow';
+  if (type === 'Wand') return 'wand';
+  if (type === 'Sceptre') return 'sceptre';
+  if (type === 'Claw') return 'claw';
+  if (type === 'Dagger' || type === 'Rune Dagger') return 'dagger';
+  if (type === 'Staff' || type === 'Warstaff') return 'staff';
+  if (type.includes('Axe')) return 'axe';
+  if (type.includes('Mace')) return 'mace';
+  if (type.includes('Sword')) return 'sword';
+  return fallback;
+}
+
+/** Derive active gear/weapon/body context from rolled equipment (falling back to archetype). */
+export function deriveEquippedGearContext(
+  arch: BuildArchetype,
+  items: Pick<GeneratedItem, 'slot' | 'base'>[] = [],
+): EquippedGearContext {
+  const w1 = items.find((i) => i.slot === 'Weapon 1');
+  const w2 = items.find((i) => i.slot === 'Weapon 2');
+  const body = items.find((i) => i.slot === 'Body Armour');
+
+  const weaponClass = w1 ? weaponClassFromBaseType(w1.base.type, arch.weaponClass) : arch.weaponClass;
+  const hasBow = w1 ? w1.base.type === 'Bow' : arch.weaponSetup === 'bow_quiver';
+  const hasStaff = w1 ? (w1.base.type === 'Staff' || w1.base.type === 'Warstaff') : arch.weaponSetup === 'staff';
+  const isTwoHanded = w1
+    ? TWO_HANDED_WEAPON_TYPES.has(w1.base.type)
+    : (arch.weaponSetup === 'bow_quiver' || arch.weaponSetup === 'two_hand' || arch.weaponSetup === 'staff');
+  const isTwoHandedMelee = isTwoHanded && !hasBow;
+  const hasShield = w2 ? w2.base.type === 'Shield' : (!isTwoHanded && arch.weaponSetup.includes('shield'));
+  const hasQuiver = w2 ? w2.base.type === 'Quiver' : hasBow;
+  const isDualWield = w2 ? Boolean(w2.base.weapon) : (!isTwoHanded && arch.weaponSetup === 'dual_wield');
+  const weaponSetup = hasBow
+    ? 'bow_quiver'
+    : hasStaff
+      ? 'staff'
+      : isTwoHanded
+        ? 'two_hand'
+        : isDualWield
+          ? 'dual_wield'
+          : weaponClass === 'wand'
+            ? 'wand_shield'
+            : 'one_hand_shield';
+  const isOneHanded = !isTwoHanded;
+  const isOneHandedMelee = isOneHanded && weaponClass !== 'wand';
+
+  const bodyHasEs = body
+    ? (body.base.armour?.EnergyShieldBaseMax ?? 0) > 0
+    : (arch.defenseStyle === 'es' || arch.defenseStyle === 'hybrid');
+  const bodyHasArmour = body
+    ? (body.base.armour?.ArmourBaseMax ?? 0) > 0
+    : arch.primaryAttr === 'str';
+  const bodyHasEvasion = body
+    ? (body.base.armour?.EvasionBaseMax ?? 0) > 0
+    : arch.primaryAttr === 'dex';
+
+  return {
+    weaponSetup,
+    weaponClass,
+    isTwoHanded,
+    isTwoHandedMelee,
+    isOneHanded,
+    isOneHandedMelee,
+    isDualWield,
+    hasShield,
+    hasQuiver,
+    hasStaff,
+    hasBow,
+    isMeleeSkill: arch.mainSkill.tags.includes('melee') || arch.statKeywords.includes('melee'),
+    isProjectileSkill: arch.mainSkill.tags.includes('projectile') || arch.statKeywords.includes('projectile') || hasBow,
+    bodyHasEs,
+    bodyHasArmour,
+    bodyHasEvasion,
+  };
+}
+
 function scoreModForArchetype(
   mod: ModData,
   arch: BuildArchetype,
@@ -126,6 +365,7 @@ function scoreModForArchetype(
   hasCI: boolean,
   maxRes: { fire: number; cold: number; lightning: number; chaos: number },
   isEvasionBuild: boolean,
+  gearCtx: EquippedGearContext,
 ): number {
   const txt = mod.lines.join(' ').toLowerCase();
   if (hasCI && /chaos resistance/.test(txt)) return 0;
@@ -139,6 +379,7 @@ function scoreModForArchetype(
   const wantEleTarget = (targets?.minEleMaxHit ?? 0) > 0 || (targets?.minMaxFireRes ?? 0) > 75;
   const wantEvaTarget = (targets?.minEvasion ?? 0) > 0 || (targets?.minEvadePct ?? 0) > 0;
   const wantCritTarget = (targets?.minCritChancePct ?? 0) > 0;
+  const wantBlockTarget = (targets?.minAttackBlockPct ?? 0) > 0 || (targets?.minSpellBlockPct ?? 0) > 0;
   const dpsBoost = (isHC ? 1.0 : 2.3) * ((targets?.minDps ?? 0) > 0 ? 1.8 : 1);
   const tags = new Set(mod.tags ?? []);
   let w = 1;
@@ -248,9 +489,12 @@ function scoreModForArchetype(
       if (arch.elements.includes('fire') && /fire damage to attacks|elemental damage with attacks|attack speed/.test(txt)) w *= 12 * dpsBoost;
       if (arch.elements.includes('cold') && /cold damage to attacks|elemental damage with attacks|attack speed/.test(txt)) w *= 12 * dpsBoost;
       if (arch.elements.includes('lightning') && /lightning damage to attacks|elemental damage with attacks|attack speed/.test(txt)) w *= 12 * dpsBoost;
-      if (arch.elements.includes('chaos') && /chaos damage|attack speed|damage over time/.test(txt)) w *= 10 * dpsBoost;
+      if (arch.elements.includes('chaos') && /chaos damage|attack speed|damage over time|to level of socketed/.test(txt)) w *= 12 * dpsBoost;
+      const flatEleWp = /adds \d+ to \d+ (fire|cold|lightning) damage/.exec(txt);
+      if (flatEleWp && !arch.elements.includes(flatEleWp[1] as BuildArchetype['elements'][number])) return 0;
       if (/spell damage|to level of all .* spell/.test(txt)) w *= 0.01;
-      if (arch.critMode === 'crit' && /critical strike/.test(txt)) w *= 9 * dpsBoost;
+      if (arch.critMode === 'crit' && /critical strike chance/.test(txt)) w *= 14 * dpsBoost;
+      else if (arch.critMode === 'crit' && /critical strike/.test(txt)) w *= 9 * dpsBoost;
       if (arch.critMode !== 'crit' && /critical strike/.test(txt)) w *= 0.05;
     } else {
       if (/spell damage|cast speed|to level of all/.test(txt)) w *= 14 * dpsBoost;
@@ -264,7 +508,8 @@ function scoreModForArchetype(
       if (arch.critMode !== 'crit' && /critical strike/.test(txt)) w *= 0.05;
     }
   } else {
-    // Reject off-weapon / off-setup jewel mods cleanly
+    // Strictly reject mods for wrong weapons, handedness, offhands, body armour, or skills;
+    // strongly boost mods matching the currently equipped gear & skill mechanics.
     const weaponHits: [string, boolean][] = [
       ['axe', /\bwith axes\b/.test(txt)],
       ['sword', /\bwith swords\b/.test(txt)],
@@ -273,25 +518,80 @@ function scoreModForArchetype(
       ['dagger', /\bwith daggers\b/.test(txt)],
       ['wand', /\bwith wands\b/.test(txt)],
       ['staff', /\bwith staves\b/.test(txt)],
-      ['bow', /\bwith bows\b/.test(txt)],
+      ['bow', /\bwith bows?\b|\bwith bow skills\b/.test(txt)],
     ];
     for (const [wc, matched] of weaponHits) {
       if (matched) {
         const ok = arch.countsAsAllOneHandMelee
           ? ['sword', 'axe', 'mace', 'claw', 'dagger'].includes(wc)
-          : wc === arch.weaponClass;
-        if (!ok || (arch.damageStyle !== 'attack' && !['wand', 'staff', 'dagger', 'mace'].includes(wc))) {
-          return 0;
-        }
+          : wc === gearCtx.weaponClass;
+        const styleOk = arch.damageStyle === 'attack'
+          || (arch.damageStyle === 'dot' && (gearCtx.hasBow || wc === 'wand' || wc === 'staff' || wc === 'dagger' || wc === 'mace'))
+          || ['wand', 'staff', 'dagger', 'mace'].includes(wc);
+        if (!ok || !styleOk) return 0;
+        w *= 10 * dpsBoost;
       }
     }
-    if (/while dual wielding/.test(txt) && arch.weaponSetup !== 'dual_wield') return 0;
-    if (/while holding a shield/.test(txt) && !arch.weaponSetup.includes('shield')) return 0;
-    if (/two handed/.test(txt) && arch.weaponSetup !== 'two_hand' && arch.weaponSetup !== 'staff') return 0;
+
+    if (/with one handed melee weapons/.test(txt)) {
+      if (!gearCtx.isOneHandedMelee || arch.damageStyle !== 'attack') return 0;
+      w *= 10 * dpsBoost;
+    } else if (/with one handed weapons/.test(txt)) {
+      if (!gearCtx.isOneHanded || (arch.damageStyle !== 'attack' && arch.damageStyle !== 'dot')) return 0;
+      w *= 9 * dpsBoost;
+    }
+
+    if (/with two handed melee weapons/.test(txt)) {
+      if (!gearCtx.isTwoHandedMelee || arch.damageStyle !== 'attack') return 0;
+      w *= 10 * dpsBoost;
+    } else if (/with two handed weapons/.test(txt)) {
+      if (!gearCtx.isTwoHanded || (arch.damageStyle !== 'attack' && arch.damageStyle !== 'dot')) return 0;
+      w *= 9 * dpsBoost;
+    }
+
+    if (/while wielding a staff/.test(txt)) {
+      if (!gearCtx.hasStaff) return 0;
+      w *= /block/.test(txt) ? (wantBlockTarget || isHC ? 32 : 4) : 9 * dpsBoost;
+    }
+    if (/while dual wielding/.test(txt)) {
+      if (!gearCtx.isDualWield) return 0;
+      w *= /block/.test(txt) ? (wantBlockTarget || isHC ? 32 : 4) : 9 * dpsBoost;
+    }
+    if (/while holding a shield|from equipped shield/.test(txt)) {
+      if (!gearCtx.hasShield) return 0;
+      w *= /block/.test(txt) ? (wantBlockTarget || isHC ? 36 : 4) : 9 * dpsBoost;
+    }
+    if (/from equipped body armour/.test(txt)) {
+      if (/energy shield/.test(txt) && (!gearCtx.bodyHasEs || arch.defenseStyle === 'life')) return 0;
+      if (/armour/.test(txt) && !gearCtx.bodyHasArmour) return 0;
+      if (/evasion/.test(txt) && !gearCtx.bodyHasEvasion) return 0;
+      w *= 10;
+    }
+
     if (/totem/.test(txt) && arch.damageStyle !== 'totem') return 0;
     if (/minion/.test(txt) && arch.damageStyle !== 'minion') return 0;
     if (/trap/.test(txt) && arch.trapOrMine !== 'trap') return 0;
     if (/mine/.test(txt) && arch.trapOrMine !== 'mine') return 0;
+
+    if (arch.damageStyle !== 'minion') {
+      if (/\bmelee\b/.test(txt)) {
+        if (!gearCtx.isMeleeSkill) return 0;
+        w *= 8 * dpsBoost;
+      }
+      if (/\bprojectile\b/.test(txt) && !/avoid|blind/.test(txt)) {
+        if (!gearCtx.isProjectileSkill) return 0;
+        w *= 8 * dpsBoost;
+      }
+      const eleSkillMatch = /\bwith (fire|cold|lightning|chaos|physical) skills\b|\b(fire|cold|lightning|chaos) damage over time\b/.exec(txt);
+      if (eleSkillMatch) {
+        const reqEl = (eleSkillMatch[1] ?? eleSkillMatch[2]) as BuildArchetype['elements'][number];
+        if (!arch.elements.includes(reqEl)) return 0;
+        w *= 6 * dpsBoost;
+      }
+      if (/\bwith elemental skills\b|elemental damage with attacks|elemental damage with attack skills/.test(txt) && !arch.elements.some((e) => e === 'fire' || e === 'cold' || e === 'lightning')) {
+        return 0;
+      }
+    }
 
     if (arch.damageStyle === 'minion') {
       if (/to level of all minion skill gems/i.test(txt)) w *= 55 * dpsBoost;
@@ -306,6 +606,10 @@ function scoreModForArchetype(
       if (arch.damageStyle === 'dot' && /damage over time multiplier/.test(txt)) w *= 12 * dpsBoost;
       if (arch.critMode === 'crit' && /critical strike multiplier|critical strike chance/.test(txt)) w *= 7 * dpsBoost;
       if (arch.critMode !== 'crit' && /critical strike/.test(txt)) w *= 0.05;
+      if (arch.damageStyle === 'attack' && /spell damage|cast speed/.test(txt) && !gearCtx.hasStaff && !/while wielding a staff|while dual wielding|while holding a shield/.test(txt)) {
+        w *= 0.02;
+      }
+      if (arch.damageStyle === 'spell' && /adds .* to attacks|attack speed/.test(txt)) w *= 0.02;
     }
   }
 
@@ -487,7 +791,7 @@ function pickBestBase(
   return picked;
 }
 
-function getUniqueActiveVariantLines(u: UniqueData): {
+export function getUniqueActiveVariantLines(u: UniqueData): {
   variantNum?: number;
   implicits: string[];
   explicits: string[];
@@ -510,6 +814,22 @@ function getUniqueActiveVariantLines(u: UniqueData): {
   return { variantNum, implicits, explicits, cleanLines };
 }
 
+function resolveFormattedSockets(
+  base: BaseData,
+  cleanLines: string[],
+  rawSockets: string | undefined,
+  level: number,
+  uniqueName?: string,
+): string | undefined {
+  const spec = getItemSocketSpec(base, cleanLines, level, uniqueName);
+  if (spec.maxGemSockets === 0 && spec.abyssalSockets === 0) return undefined;
+  const rawTokens = rawSockets ? rawSockets.split(/[-\s]+/).filter((t) => t && t !== 'A') : [];
+  const linkedCount = rawSockets
+    ? rawSockets.split(' ').reduce((best, grp) => Math.max(best, grp.split('-').filter((t) => t !== 'A').length), 0)
+    : 0;
+  return formatItemSockets(spec, rawTokens, linkedCount);
+}
+
 function isUniqueSuitable(
   u: UniqueData,
   arch: BuildArchetype,
@@ -520,6 +840,8 @@ function isUniqueSuitable(
     manaReservedPct?: number;
     effectiveKeystones?: Set<string>;
     isEvasionBuild?: boolean;
+    hasAltSixLink?: boolean;
+    bodyMissingSixLink?: boolean;
   },
 ): boolean {
   if (!slotTypes.includes(u.type)) return false;
@@ -549,7 +871,8 @@ function isUniqueSuitable(
   }
   if (u.extra?.some((e) => /Limited to:/i.test(e))) return false;
   if (arch.defenseStyle === 'es' && /cannot have energy shield|blood magic/.test(fullTxt)) return false;
-  if (arch.defenseStyle === 'life' && /chaos inoculation|maximum life becomes 1/.test(fullTxt)) return false;
+  if ((arch.defenseStyle === 'life' || arch.mainSkill.name.startsWith('Righteous Fire')) && /chaos inoculation|maximum life becomes 1/.test(fullTxt)) return false;
+  if (arch.defenseStyle === 'life' && /energy shield recharge/.test(fullTxt) && !/maximum life/.test(fullTxt)) return false;
   if (arch.critMode === 'crit' && /never deal critical strikes|critical strikes deal no damage/.test(fullTxt)) return false;
   if (arch.elements.includes('physical') && /deal no physical damage/.test(fullTxt)) return false;
   if (arch.elements.some((e) => e === 'fire' || e === 'cold' || e === 'lightning') && /deal no elemental damage/.test(fullTxt)) return false;
@@ -569,6 +892,19 @@ function isUniqueSuitable(
   if (/your auras do not affect/.test(fullTxt)) return false;
   if (arch.damageStyle === 'minion' && !arch.mainSkill.types.includes('Attack') && base?.weapon && !/minion/i.test(fullTxt)) {
     return false;
+  }
+  const hasAnyEle = arch.elements.some((e) => e === 'fire' || e === 'cold' || e === 'lightning');
+  if (!hasAnyEle && (u.type === 'Quiver' || Boolean(base?.weapon)) && /adds .* (fire|cold|lightning) damage to attacks/.test(fullTxt) && !/chaos|physical|damage over time|critical strike|attack speed/.test(fullTxt)) {
+    return false;
+  }
+  if (base) {
+    const spec = getItemSocketSpec(base, cleanLines, arch.options.level, u.name);
+    if (u.type === 'Body Armour' && spec.maxGemSockets < 5 && !opts?.hasAltSixLink) {
+      return false;
+    }
+    if (opts?.bodyMissingSixLink && isTwoHandedWeaponType(u.type) && spec.maxGemSockets < 5) {
+      return false;
+    }
   }
 
   const grantedKeystones = extractKeystonesFromLines(cleanLines);
@@ -690,6 +1026,7 @@ function buildUniqueItem(
 
   const implicits = resolveLines(rawImp);
   const explicits = resolveLines(rawExp);
+  const resolvedSockets = resolveFormattedSockets(base, [...implicits, ...explicits], sockets, arch.options.level, u.name);
 
   const rawLines: string[] = [
     'Rarity: UNIQUE',
@@ -705,10 +1042,10 @@ function buildUniqueItem(
     if (variantNum) rawLines.push(`Selected Variant: ${variantNum}`);
   }
   if (u.extra) rawLines.push(...u.extra);
-  if (['Body Armour', 'Helmet', 'Gloves', 'Boots', 'Shield', 'Bow', 'Staff', 'One Handed Sword', 'One Handed Axe', 'One Handed Mace', 'Two Handed Sword', 'Two Handed Axe', 'Two Handed Mace', 'Wand', 'Sceptre', 'Claw', 'Dagger'].includes(u.type)) {
+  if (['Body Armour', 'Helmet', 'Gloves', 'Boots', 'Shield', 'Bow', 'Staff', 'Warstaff', 'One Handed Sword', 'Thrusting One Handed Sword', 'One Handed Axe', 'One Handed Mace', 'Two Handed Sword', 'Two Handed Axe', 'Two Handed Mace', 'Wand', 'Sceptre', 'Claw', 'Dagger', 'Rune Dagger'].includes(u.type)) {
     rawLines.push('Quality: 20');
   }
-  if (sockets) rawLines.push(`Sockets: ${sockets}`);
+  if (resolvedSockets) rawLines.push(`Sockets: ${resolvedSockets}`);
   rawLines.push(`Implicits: ${u.implicits.length}`);
   for (const l of u.implicits) rawLines.push(l);
   for (const l of u.explicits) {
@@ -725,7 +1062,7 @@ function buildUniqueItem(
     base,
     itemLevel: 85,
     quality: 20,
-    sockets,
+    sockets: resolvedSockets,
     variant: variantNum,
     implicits,
     explicits,
@@ -747,7 +1084,7 @@ function buildRareItem(
   hasCI: boolean,
   maxRes: { fire: number; cold: number; lightning: number; chaos: number },
   rng: Rng,
-  opts: { isJewel?: boolean; jewelNodeId?: number; isEvasionBuild?: boolean } = {},
+  opts: { isJewel?: boolean; jewelNodeId?: number; isEvasionBuild?: boolean; gearCtx?: EquippedGearContext } = {},
 ): GeneratedItem {
   const isTrade = arch.options.economy === 'trade';
   const isHC = arch.options.leagueMode === 'hardcore';
@@ -756,6 +1093,7 @@ function buildRareItem(
   const modPool = opts.isJewel ? data.mods.jewel : data.mods.item;
   const itemTags = new Set(base.tags);
   const isWeapon = Boolean(base.weapon);
+  const effectiveGearCtx = opts.gearCtx ?? deriveEquippedGearContext(arch);
 
   // Filter mods that can spawn on this base at this ilvl
   const validMods = modPool.filter((m) => m.lvl <= ilvl && getModWeightForTags(m, itemTags) > 0);
@@ -776,7 +1114,7 @@ function buildRareItem(
     );
     const chosen = rng.weighted(pool, (m) => {
       const baseW = getModWeightForTags(m, itemTags);
-      const archW = scoreModForArchetype(m, arch, needs, isWeapon, hasCI, maxRes, Boolean(opts.isEvasionBuild));
+      const archW = scoreModForArchetype(m, arch, needs, isWeapon, hasCI, maxRes, Boolean(opts.isEvasionBuild), effectiveGearCtx);
       return Math.sqrt(baseW) * archW;
     });
     if (!chosen) return;
@@ -876,6 +1214,9 @@ function buildRareItem(
   const implicitRange = base.implicit ? rollRange() : 0.75;
   const implicits = base.implicit ? [applyRange(base.implicit, implicitRange)] : [];
   const hasQuality = !opts.isJewel && !['Ring', 'Amulet', 'Belt', 'Quiver'].includes(base.type);
+  const resolvedSockets = opts.isJewel
+    ? undefined
+    : resolveFormattedSockets(base, implicits, sockets, arch.options.level);
 
   const item: GeneratedItem = {
     id,
@@ -887,7 +1228,7 @@ function buildRareItem(
     base,
     itemLevel: ilvl,
     quality: hasQuality ? 20 : undefined,
-    sockets,
+    sockets: resolvedSockets,
     implicits,
     explicits: [],
     prefixes,
@@ -1080,8 +1421,11 @@ function rebuildRareItem(it: GeneratedItem, implicitRange = 0.75): void {
 }
 
 function getSlotDefsForArchetype(arch: BuildArchetype): { slot: ItemSlotName; types: string[]; defaultSockets?: string }[] {
+  const isTwoHandSixSock =
+    arch.options.level >= 50
+    && (arch.weaponSetup === 'bow_quiver' || arch.weaponSetup === 'two_hand' || arch.weaponSetup === 'staff');
   return [
-    { slot: 'Weapon 1', types: arch.allowedWeaponTypes, defaultSockets: 'R-G-B' },
+    { slot: 'Weapon 1', types: arch.allowedWeaponTypes, defaultSockets: isTwoHandSixSock ? 'R-R-G-G-B-B' : 'R-G-B' },
     ...(arch.weaponSetup === 'bow_quiver'
       ? [{ slot: 'Weapon 2' as ItemSlotName, types: ['Quiver'] }]
       : arch.weaponSetup === 'one_hand_shield' || arch.weaponSetup === 'wand_shield'
@@ -1615,6 +1959,37 @@ function applyTreeMasteryMaxRes(
   }
 }
 
+function computeUniqueSocketFlags(
+  arch: BuildArchetype,
+  existingItems: GeneratedItem[],
+): { hasAltSixLink: boolean; bodyMissingSixLink: boolean } {
+  const isTwoHandCapable =
+    arch.options.level >= 50
+    && (arch.weaponSetup === 'bow_quiver' || arch.weaponSetup === 'two_hand' || arch.weaponSetup === 'staff');
+  const existingW1 = existingItems.find((x) => x.slot === 'Weapon 1');
+  const w1Spec = existingW1
+    ? getItemSocketSpec(
+      existingW1.base,
+      [...existingW1.implicits, ...existingW1.explicits],
+      arch.options.level,
+      existingW1.rarity === 'UNIQUE' ? existingW1.name : undefined,
+    )
+    : undefined;
+  const hasAltSixLink = isTwoHandCapable && (!w1Spec || w1Spec.maxGemSockets >= 5);
+
+  const existingBody = existingItems.find((x) => x.slot === 'Body Armour');
+  const bodySpec = existingBody
+    ? getItemSocketSpec(
+      existingBody.base,
+      [...existingBody.implicits, ...existingBody.explicits],
+      arch.options.level,
+      existingBody.rarity === 'UNIQUE' ? existingBody.name : undefined,
+    )
+    : undefined;
+  const bodyMissingSixLink = Boolean(bodySpec && bodySpec.maxGemSockets < 5);
+  return { hasAltSixLink, bodyMissingSixLink };
+}
+
 export function generateGear(
   data: GameData,
   arch: BuildArchetype,
@@ -1703,9 +2078,13 @@ export function generateGear(
     }
 
     if (!item && uniqueSlots.has(def.slot)) {
+      const slotUniqueOpts = {
+        ...uniqueCheckOpts,
+        ...computeUniqueSocketFlags(arch, items),
+      };
       const pool = data.uniques
-        .filter((u) => !usedUniqueNames.has(u.name) && isUniqueSuitable(u, arch, def.types, data.bases[u.base], targetArmourSubType, uniqueCheckOpts))
-        .map((u) => ({ u, score: scoreUniqueForArchetype(u, arch, data.bases[u.base], hasCI, maxRes, uniqueCheckOpts) }))
+        .filter((u) => !usedUniqueNames.has(u.name) && isUniqueSuitable(u, arch, def.types, data.bases[u.base], targetArmourSubType, slotUniqueOpts))
+        .map((u) => ({ u, score: scoreUniqueForArchetype(u, arch, data.bases[u.base], hasCI, maxRes, slotUniqueOpts) }))
         .sort((a, b) => b.score - a.score)
         .slice(0, isHC ? 8 : 12);
       if (pool.length > 0) {
@@ -1725,7 +2104,11 @@ export function generateGear(
         needs,
         isEvasionBuild,
       });
-      item = buildRareItem(id, def.slot, baseName, base, sockets, data, arch, needs, hasCI, maxRes, rng, { isEvasionBuild });
+      const eqGearCtx = deriveEquippedGearContext(arch, [...items, { slot: def.slot, base }]);
+      item = buildRareItem(id, def.slot, baseName, base, sockets, data, arch, needs, hasCI, maxRes, rng, {
+        isEvasionBuild,
+        gearCtx: eqGearCtx,
+      });
     }
 
     for (const ks of extractKeystonesFromLines([...item.implicits, ...item.explicits])) {
@@ -1756,6 +2139,7 @@ export function generateGear(
   }
 
   // Jewels for every allocated jewel socket on the passive tree (Cluster Jewels + Base Jewels)
+  const jewelGearCtx = deriveEquippedGearContext(arch, items);
   const clusterBySocket = new Map((tree.clusterJewels ?? []).map((cj) => [cj.socketNodeId, cj]));
   for (const nodeId of tree.jewelSockets) {
     const id = nextId++;
@@ -1797,7 +2181,7 @@ export function generateGear(
         hasCI,
         maxRes,
         rng,
-        { isJewel: true, jewelNodeId: nodeId },
+        { isJewel: true, jewelNodeId: nodeId, gearCtx: jewelGearCtx },
       );
       tallyModsStats([...jewel.implicits, ...jewel.explicits], resists, attrs, maxRes);
       items.push(jewel);
@@ -1890,6 +2274,7 @@ export function rerollGearItem(
   } else if (!replacement && oldItem.jewelNodeId !== undefined) {
     const jewelBaseName = pickBaseJewelName(arch);
     const base = data.bases[jewelBaseName] ?? oldItem.base;
+    const jewelGearCtx = deriveEquippedGearContext(arch, otherItems);
     replacement = buildRareItem(
       oldItem.id,
       oldItem.slot,
@@ -1902,7 +2287,7 @@ export function rerollGearItem(
       hasCI,
       maxRes,
       rng,
-      { isJewel: true, jewelNodeId: oldItem.jewelNodeId },
+      { isJewel: true, jewelNodeId: oldItem.jewelNodeId, gearCtx: jewelGearCtx },
     );
   } else if (!replacement) {
     const slotDef = getSlotDefsForArchetype(arch).find((d) => d.slot === oldItem.slot);
@@ -1913,6 +2298,7 @@ export function rerollGearItem(
       manaReservedPct: skills.manaReservedPct,
       effectiveKeystones,
       isEvasionBuild,
+      ...computeUniqueSocketFlags(arch, otherItems),
     };
     const uniquePool = data.uniques
       .filter((u) => !otherUniqueNames.has(u.name) && isUniqueSuitable(u, arch, types, data.bases[u.base], targetArmourSubType, uniqueCheckOpts))
@@ -1936,7 +2322,11 @@ export function rerollGearItem(
         needs,
         isEvasionBuild,
       });
-      replacement = buildRareItem(oldItem.id, oldItem.slot, baseName, base, sockets, data, arch, needs, hasCI, maxRes, rng, { isEvasionBuild });
+      const eqGearCtx = deriveEquippedGearContext(arch, [...otherItems, { slot: oldItem.slot, base }]);
+      replacement = buildRareItem(oldItem.id, oldItem.slot, baseName, base, sockets, data, arch, needs, hasCI, maxRes, rng, {
+        isEvasionBuild,
+        gearCtx: eqGearCtx,
+      });
     }
   }
 

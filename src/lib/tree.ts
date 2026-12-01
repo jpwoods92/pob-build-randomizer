@@ -104,7 +104,12 @@ function hasIncompatibleWeaponOrSetup(text: string, arch: BuildArchetype): boole
   }
   if (/\bdual wielding\b/.test(text) && arch.weaponSetup !== 'dual_wield') return true;
   if (/while holding a shield|\bwith shields\b|shield defence/.test(text) && !arch.weaponSetup.includes('shield')) return true;
-  if (/\btwo handed\b/.test(text) && arch.weaponSetup !== 'two_hand' && arch.weaponSetup !== 'staff') return true;
+  if (/\bone handed\b/.test(text) && (arch.weaponSetup === 'bow_quiver' || arch.weaponSetup === 'two_hand' || arch.weaponSetup === 'staff')) return true;
+  if (/\btwo handed melee\b/.test(text)) {
+    if (arch.weaponSetup !== 'two_hand' && arch.weaponSetup !== 'staff') return true;
+  } else if (/\btwo handed\b/.test(text)) {
+    if (arch.weaponSetup !== 'two_hand' && arch.weaponSetup !== 'staff' && arch.weaponSetup !== 'bow_quiver') return true;
+  }
   return false;
 }
 
@@ -349,7 +354,7 @@ export function isKeystoneNameAllowed(
 
   switch (name) {
     case 'Chaos Inoculation':
-      return arch.defenseStyle === 'es';
+      return arch.defenseStyle === 'es' && !arch.mainSkill.name.startsWith('Righteous Fire');
     case 'Ancestral Bond':
       return arch.damageStyle === 'totem';
     case 'Runebinder':

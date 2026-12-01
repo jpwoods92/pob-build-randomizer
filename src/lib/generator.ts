@@ -14,8 +14,8 @@ import {
   scoreStatsText,
   type GeneratedTree,
 } from './tree.ts';
-import { generateSkills, rerollSupportGem, type GeneratedSkills } from './skills.ts';
-import { generateGear, rerollGearItem, type GeneratedGear, type GeneratedItem } from './items.ts';
+import { generateSkills, reconcileSkillsWithGear, rerollSupportGem, type GeneratedSkills } from './skills.ts';
+import { applySocketsToItem, generateGear, getGearSocketSpecs, rerollGearItem, type GeneratedGear, type GeneratedItem } from './items.ts';
 import { rerollClusterJewelSocket } from './cluster.ts';
 import {
   DEFAULT_CALC_CONFIG,
@@ -304,14 +304,20 @@ function buildCoreCandidate(data: GameData, options: BuildOptions, rng: Rng) {
   const archetype = pickArchetype(data, options, rng.fork('arch'));
   const skills = generateSkills(data, archetype, rng.fork('skills'));
   const tree = generatePassiveTree(data, archetype, rng.fork('tree'), skills.maxReq, skills.manaReservedPct);
-  const gear = generateGear(data, archetype, tree, skills, rng.fork('gear'));
+  const rawGear = generateGear(data, archetype, tree, skills, rng.fork('gear'));
+  const { skills: finalSkills, gear } = reconcileSkillsWithGear(data, archetype, skills, rawGear);
+  gear.requiredAttributes = {
+    str: Math.max(gear.requiredAttributes.str, finalSkills.maxReq.str),
+    dex: Math.max(gear.requiredAttributes.dex, finalSkills.maxReq.dex),
+    int: Math.max(gear.requiredAttributes.int, finalSkills.maxReq.int),
+  };
   const addedTreeAttrs = patchTreeAttributes(data, archetype, tree, gear.requiredAttributes, gear.attributes);
   gear.attributes.str += addedTreeAttrs.str;
   gear.attributes.dex += addedTreeAttrs.dex;
   gear.attributes.int += addedTreeAttrs.int;
-  const defenses = computeProjectedDefenses(data, archetype, tree, skills, gear);
-  const offense = computeProjectedOffense(data, archetype, tree, skills, gear);
-  return { archetype, tree, skills, gear, defenses, offense };
+  const defenses = computeProjectedDefenses(data, archetype, tree, finalSkills, gear);
+  const offense = computeProjectedOffense(data, archetype, tree, finalSkills, gear);
+  return { archetype, tree, skills: finalSkills, gear, defenses, offense };
 }
 
 export async function generateBuild(data: GameData, options: BuildOptions): Promise<GeneratedBuild> {
@@ -448,13 +454,14 @@ export async function rerollBuildItem(
     rng.fork('gear'),
     clusterReplacement,
   );
+  const reconciled = reconcileSkillsWithGear(data, build.archetype, build.skills, nextGear);
   return finalizeGeneratedBuild(
     data,
     {
       archetype: build.archetype,
       tree: nextTree,
-      skills: build.skills,
-      gear: nextGear,
+      skills: reconciled.skills,
+      gear: reconciled.gear,
     },
     calcConfig,
   );
@@ -469,7 +476,8 @@ export async function rerollBuildSupportGem(
   calcConfig?: CalcConfig,
 ): Promise<GeneratedBuild> {
   const rng = new Rng(rerollSeed);
-  const nextSkills = rerollSupportGem(data, build.archetype, build.skills, groupIdx, gemIdx, rng.fork('skills'));
+  const slotSpecs = getGearSocketSpecs(build.gear, build.archetype.options.level);
+  const nextSkills = rerollSupportGem(data, build.archetype, build.skills, groupIdx, gemIdx, rng.fork('skills'), slotSpecs);
   if (nextSkills === build.skills) return build;
 
   const reqAttrs = { ...nextSkills.maxReq };
@@ -479,12 +487,8 @@ export async function rerollBuildSupportGem(
       if (it.base.req.dex) reqAttrs.dex = Math.max(reqAttrs.dex, it.base.req.dex);
       if (it.base.req.int) reqAttrs.int = Math.max(reqAttrs.int, it.base.req.int);
     }
-    const targetSockets = nextSkills.slotSockets[it.slot];
-    if (!targetSockets || it.sockets === targetSockets) return it;
-    const nextRawText = /^Sockets:/m.test(it.rawText)
-      ? it.rawText.replace(/^Sockets:.*$/m, `Sockets: ${targetSockets}`)
-      : it.rawText.replace(/^Implicits:/m, `Sockets: ${targetSockets}\nImplicits:`);
-    return { ...it, sockets: targetSockets, rawText: nextRawText };
+    if (it.jewelNodeId || it.base.type === 'Flask') return it;
+    return applySocketsToItem(it, nextSkills.slotSockets[it.slot]);
   });
 
   const nextGear: GeneratedGear = {

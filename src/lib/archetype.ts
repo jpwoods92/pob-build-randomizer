@@ -72,6 +72,14 @@ const EXCLUDED_MAIN_TAGS = new Set([
   'banner', 'stance', 'blessing', 'link', 'golem', 'blink', 'pact',
 ]);
 
+// Active skills that carry the 'aura' tag solely for a secondary buff effect while still scaling as full main DPS skills.
+const DUAL_ROLE_AURA_MAIN_SKILLS = new Set([
+  'Smite',
+  'Smite of Divine Judgement',
+  'Pyroclast Mine',
+  'Stormblast Mine',
+]);
+
 // Travel/utility skills that aren't true main DPS skills unless specifically built as such.
 const UTILITY_SKILL_NAMES = new Set([
   'Portal', 'Detonate Mines', 'Convocation', 'Desecrate', 'Unearth',
@@ -83,7 +91,7 @@ const UTILITY_SKILL_NAMES = new Set([
   'Brand Recall', 'Intimidating Cry', 'Enduring Cry', 'Rallying Cry',
   'Seismic Cry', 'Ancestral Cry', 'Infernal Cry', 'General\'s Cry',
   'Battlemage\'s Cry', 'Vengeful Cry', 'Autoexertion', 'Automation',
-  'Spellslinger', 'Petrified Blood', 'Righteous Fire', 'Plague Bearer',
+  'Spellslinger', 'Petrified Blood', 'Plague Bearer',
   'Tempest Shield', 'Arctic Armour', 'Blood and Sand', 'Flesh and Stone',
   'Defiance Banner', 'Dread Banner', 'War Banner', 'Pride', 'Haste',
   'Grace', 'Determination', 'Discipline', 'Purity of Elements',
@@ -140,7 +148,9 @@ function isValidMainCandidate(gem: GemData, allowLink = false): boolean {
   if (gem.reservePct || gem.reserveFlat) return false;
   if (gem.isTrigger) return false;
   if (gem.tags.includes('link')) return allowLink;
-  if (gem.tags.some((t) => EXCLUDED_MAIN_TAGS.has(t))) return false;
+  if (gem.tags.some((t) => EXCLUDED_MAIN_TAGS.has(t)) && !DUAL_ROLE_AURA_MAIN_SKILLS.has(gem.name)) {
+    return false;
+  }
   if (UTILITY_SKILL_NAMES.has(gem.name) || UTILITY_SKILL_NAMES.has(gem.skillId)) return false;
   if (gem.name.startsWith('Summon ') && gem.tags.includes('golem')) return false;
   if (!gem.types || gem.types.length === 0) return false;
@@ -455,6 +465,7 @@ export function pickArchetype(data: GameData, options: BuildOptions, rng: Rng): 
   const allowLink = damageStyle === 'link_support';
   const allCandidates = data.gems.filter((g) => isValidMainCandidate(g, allowLink));
   const mainSkill = rng.weighted(allCandidates, (g) => {
+    if (defenseStyle === 'es' && g.name.startsWith('Righteous Fire')) return 0;
     let w = 1;
     // Transfigured gems are harder to obtain in SSF (still possible via Lab, lower weight)
     const isTransfigured = g.name.includes(' of ');

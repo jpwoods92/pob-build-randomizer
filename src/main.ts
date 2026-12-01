@@ -756,7 +756,7 @@ async function main() {
                 </div>
                 <div class="calcs-section">
                   <div class="calcs-section-title">Flasks, Guard &amp; Skill Buffs</div>
-                  <label class="calcs-check-row"><input type="checkbox" data-calc-key="useTemporaryBuffs" ${calcConfig.useTemporaryBuffs ? 'checked' : ''} /><span>Temporary Combat Buffs (Fortify, Blood Rage, Arcane Surge, Offerings)</span></label>
+                  <label class="calcs-check-row"><input type="checkbox" data-calc-key="useTemporaryBuffs" ${calcConfig.useTemporaryBuffs ? 'checked' : ''} /><span>Temporary Combat Buffs (Fortify, Blood Rage, Arcane Surge, RF, Smite, Offerings)</span></label>
                   <label class="calcs-check-row"><input type="checkbox" data-calc-key="flasksActive" ${calcConfig.flasksActive ? 'checked' : ''} /><span>Offensive Utility Flasks (Diamond, Silver, Sulphur)</span></label>
                   <label class="calcs-check-row"><input type="checkbox" data-calc-key="defensiveFlasksActive" ${calcConfig.defensiveFlasksActive ? 'checked' : ''} /><span>Defensive Utility Flasks on Max Hits (Granite, Jade, Basalt, Quartz, Res)</span></label>
                   <label class="calcs-check-row"><input type="checkbox" data-calc-key="guardSkillActive" ${calcConfig.guardSkillActive ? 'checked' : ''} /><span>Guard Skill Active on Max Hits (Molten Shell, Steelskin, Immortal Call, Cloak)</span></label>
