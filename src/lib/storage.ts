@@ -1,5 +1,5 @@
 import type { BuildOptions } from './archetype.ts';
-import { serializeTargetsKey, type GeneratedBuild } from './generator.ts';
+import { serializeTargetsKey, type BuildRerollOp, type GeneratedBuild } from './generator.ts';
 
 export const SAVED_BUILDS_STORAGE_KEY = 'pob-randomizer-saved-builds';
 const MAX_SAVED_BUILDS = 50;
@@ -15,6 +15,7 @@ export interface SavedBuildEntry {
   savedAt: string;
   treeVersion: string;
   options: BuildOptions;
+  rerolls?: BuildRerollOp[];
   summary: {
     title: string;
     className: string;
@@ -53,6 +54,30 @@ export function buildOptionsSignature(opts: BuildOptions): string {
   return `${base}${serializeTargetsKey(opts.targets)}`;
 }
 
+function sanitizeRerolls(raw: unknown): BuildRerollOp[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: BuildRerollOp[] = [];
+  for (const op of raw) {
+    if (!op || typeof op !== 'object') continue;
+    const rec = op as Record<string, unknown>;
+    if (rec.kind === 'item' && typeof rec.itemId === 'number' && Number.isFinite(rec.itemId) && typeof rec.seed === 'string') {
+      out.push({ kind: 'item', itemId: rec.itemId, seed: rec.seed });
+    } else if (
+      rec.kind === 'support'
+      && typeof rec.groupIdx === 'number'
+      && Number.isFinite(rec.groupIdx)
+      && typeof rec.gemIdx === 'number'
+      && Number.isFinite(rec.gemIdx)
+      && typeof rec.seed === 'string'
+    ) {
+      out.push({ kind: 'support', groupIdx: rec.groupIdx, gemIdx: rec.gemIdx, seed: rec.seed });
+    } else if (rec.kind === 'tree' && typeof rec.seed === 'string') {
+      out.push({ kind: 'tree', seed: rec.seed });
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 export function loadSavedBuilds(storage: StorageLike | null = defaultStorage()): SavedBuildEntry[] {
   if (!storage) return [];
   try {
@@ -60,10 +85,18 @@ export function loadSavedBuilds(storage: StorageLike | null = defaultStorage()):
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (x): x is SavedBuildEntry =>
-        Boolean(x && typeof x.id === 'string' && typeof x.name === 'string' && x.options && typeof x.options.seed === 'string'),
-    );
+    return parsed
+      .filter(
+        (x): x is SavedBuildEntry =>
+          Boolean(x && typeof x.id === 'string' && typeof x.name === 'string' && x.options && typeof x.options.seed === 'string'),
+      )
+      .map((x) => {
+        const rerolls = sanitizeRerolls(x.rerolls);
+        if (rerolls) return { ...x, rerolls };
+        const copy = { ...x };
+        delete copy.rerolls;
+        return copy;
+      });
   } catch {
     return [];
   }
@@ -92,6 +125,8 @@ export function saveBuildToStorage(
   const prevIdx = existing.findIndex((e) => e.id === id);
   const name = customName?.trim() || (prevIdx >= 0 ? existing[prevIdx].name : build.archetype.title);
 
+  const rerolls = build.rerolls && build.rerolls.length > 0 ? build.rerolls.map((op) => ({ ...op })) : undefined;
+
   const entry: SavedBuildEntry = {
     id,
     name,
@@ -101,6 +136,7 @@ export function saveBuildToStorage(
       ...build.archetype.options,
       targets: build.archetype.options.targets ? { ...build.archetype.options.targets } : undefined,
     },
+    ...(rerolls ? { rerolls } : {}),
     summary: {
       title: build.archetype.title,
       className: build.archetype.classData.name,

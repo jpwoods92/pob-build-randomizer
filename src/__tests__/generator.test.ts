@@ -11,6 +11,7 @@ import {
   evaluateBuildTargets,
   generateBuild,
   recomputeBuildWithCalcConfig,
+  replayBuildRerolls,
   rerollBuildItem,
   rerollBuildSupportGem,
   rerollBuildTree,
@@ -1654,4 +1655,65 @@ test('rerollBuildTree rerolls only the passive tree while preserving archetype, 
   assert.ok(next.gear.attributes.int >= next.gear.requiredAttributes.int);
   assert.notEqual(next.pobCode, orig.pobCode);
   assert.ok(next.xml.includes(`nodes="${next.tree.nodes.join(',')}"`));
+});
+
+test('saved builds persist item, support gem, and passive tree rerolls and replay identically on load', async () => {
+  const mem = new Map<string, string>();
+  const mockStorage: StorageLike = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => { mem.set(k, v); },
+  };
+
+  const orig = await generateBuild(data, baseOptions({
+    seed: 'save-reroll-replay-1',
+    economy: 'trade',
+    leagueMode: 'softcore',
+  }));
+  const helmet = orig.gear.items.find((it) => it.slot === 'Helmet')!;
+  const afterItem = await rerollBuildItem(data, orig, helmet.id, `${orig.archetype.options.seed}|item-${helmet.id}|reroll-1`);
+  const supIdx = afterItem.skills.groups[0].gems.findIndex((g) => g.gem.support);
+  assert.ok(supIdx >= 1);
+  const afterSupport = await rerollBuildSupportGem(
+    data,
+    afterItem,
+    0,
+    supIdx,
+    `${orig.archetype.options.seed}|sup-0-${supIdx}|reroll-1`,
+  );
+  const afterTree = await rerollBuildTree(data, afterSupport, `${orig.archetype.options.seed}|tree|reroll-1`);
+
+  assert.equal(afterTree.rerolls?.length, 3);
+  assert.notEqual(afterTree.pobCode, orig.pobCode);
+
+  // Save the customized build and give it a custom name
+  const saved = saveBuildToStorage(afterTree, data.tree.version, 'Customized Starter', mockStorage);
+  assert.equal(saved.saved.rerolls?.length, 3);
+
+  // Simulate generating another build, then loading from storage and replaying rerolls
+  const [loadedEntry] = loadSavedBuilds(mockStorage);
+  assert.equal(loadedEntry.rerolls?.length, 3);
+  const replayed = await replayBuildRerolls(data, loadedEntry.options, loadedEntry.rerolls);
+
+  assert.equal(replayed.pobCode, afterTree.pobCode);
+  assert.equal(replayed.xml, afterTree.xml);
+  assert.deepEqual(replayed.tree.nodes, afterTree.tree.nodes);
+  assert.deepEqual(replayed.skills.groups, afterTree.skills.groups);
+  assert.deepEqual(replayed.gear.items, afterTree.gear.items);
+  assert.equal(replayed.offense.totalDps, afterTree.offense.totalDps);
+  assert.equal(replayed.defenses.maxLife, afterTree.defenses.maxLife);
+
+  // Legacy entries without rerolls still replay the base build cleanly
+  const baseOnly = await replayBuildRerolls(data, loadedEntry.options, undefined);
+  assert.equal(baseOnly.pobCode, orig.pobCode);
+
+  // Updating the same saved build after another reroll preserves custom name and updates rerolls/summary
+  const belt = afterTree.gear.items.find((it) => it.slot === 'Belt')!;
+  const afterMoreReroll = await rerollBuildItem(data, afterTree, belt.id, `${orig.archetype.options.seed}|item-${belt.id}|reroll-1`);
+  const updatedSave = saveBuildToStorage(afterMoreReroll, data.tree.version, undefined, mockStorage);
+  assert.equal(updatedSave.updated, true);
+  assert.equal(updatedSave.entries[0].name, 'Customized Starter');
+  assert.equal(updatedSave.entries[0].rerolls?.length, 4);
+  const [reloadedUpdated] = loadSavedBuilds(mockStorage);
+  const replayedUpdated = await replayBuildRerolls(data, reloadedUpdated.options, reloadedUpdated.rerolls);
+  assert.equal(replayedUpdated.pobCode, afterMoreReroll.pobCode);
 });

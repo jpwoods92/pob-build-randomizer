@@ -7,9 +7,11 @@ import {
   generateBuild,
   hasActiveTargets,
   recomputeBuildWithCalcConfig,
+  replayBuildRerolls,
   rerollBuildItem,
   rerollBuildSupportGem,
   rerollBuildTree,
+  type BuildRerollOp,
   type GeneratedBuild,
 } from './lib/generator.ts';
 import {
@@ -610,14 +612,56 @@ async function main() {
     seedInput.value = options.seed;
   }
 
+  function sameRerolls(a?: BuildRerollOp[], b?: BuildRerollOp[]): boolean {
+    const la = a ?? [];
+    const lb = b ?? [];
+    if (la.length !== lb.length) return false;
+    for (let i = 0; i < la.length; i++) {
+      const oa = la[i];
+      const ob = lb[i];
+      if (oa.kind !== ob.kind || oa.seed !== ob.seed) return false;
+      if (oa.kind === 'item' && ob.kind === 'item' && oa.itemId !== ob.itemId) return false;
+      if (oa.kind === 'support' && ob.kind === 'support' && (oa.groupIdx !== ob.groupIdx || oa.gemIdx !== ob.gemIdx)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function restoreRerollCounters(rerolls: BuildRerollOp[]) {
+    itemRerollCounts.clear();
+    supportRerollCounts.clear();
+    treeRerollCount = 0;
+    for (const op of rerolls) {
+      const m = /reroll-(\d+)$/.exec(op.seed);
+      const n = m ? Number(m[1]) : 1;
+      if (op.kind === 'item') {
+        itemRerollCounts.set(op.itemId, Math.max((itemRerollCounts.get(op.itemId) ?? 0) + 1, n));
+      } else if (op.kind === 'support') {
+        const key = `${op.groupIdx}:${op.gemIdx}`;
+        supportRerollCounts.set(key, Math.max((supportRerollCounts.get(key) ?? 0) + 1, n));
+      } else if (op.kind === 'tree') {
+        treeRerollCount = Math.max(treeRerollCount + 1, n);
+      }
+    }
+  }
+
   function updateSavedUiState() {
     setNavPill('saved', String(savedBuilds.length));
     const sig = buildOptionsSignature(currentBuild?.archetype.options ?? options);
-    const isSaved = savedBuilds.some((e) => e.id === sig);
-    setBtnIconAndLabel(saveBuildBtn, isSaved ? ICONS.bookmarkFilled : ICONS.bookmark, isSaved ? 'Saved' : 'Save Build');
-    saveBuildBtn.title = isSaved ? 'Saved' : 'Save Build';
-    saveBuildBtn.setAttribute('aria-label', saveBuildBtn.title);
-    saveBuildBtn.classList.toggle('is-saved', isSaved);
+    const matched = savedBuilds.find((e) => e.id === sig);
+    const isSavedExact = Boolean(matched && sameRerolls(matched.rerolls, currentBuild?.rerolls));
+    const needsUpdate = Boolean(matched && !isSavedExact);
+    const label = isSavedExact ? 'Saved' : needsUpdate ? 'Update Save' : 'Save Build';
+    const title = isSavedExact
+      ? 'Saved'
+      : needsUpdate
+        ? 'Update saved build with current rerolls'
+        : 'Save Build';
+    setBtnIconAndLabel(saveBuildBtn, isSavedExact ? ICONS.bookmarkFilled : ICONS.bookmark, label);
+    saveBuildBtn.title = title;
+    saveBuildBtn.setAttribute('aria-label', title);
+    saveBuildBtn.classList.toggle('is-saved', isSavedExact);
   }
 
   function applyBuildToUi(
@@ -628,7 +672,7 @@ async function main() {
     const prevScroll = ws?.scrollTop ?? 0;
     currentBuild = build;
     updateSidebarMeta(build);
-    if (opts?.syncSaved) updateSavedUiState();
+    updateSavedUiState();
     renderDashboard(build);
     renderTreeSide(build);
     renderSkills(build);
@@ -1335,7 +1379,7 @@ async function main() {
                             <button type="button" class="btn btn-sm" data-saved-action="cancel-rename" data-id="${esc(entry.id)}">Cancel</button>
                           </div>`
                         : `<h3 class="saved-title">${esc(entry.name)}${isCurrent ? ' <span class="badge">Active</span>' : ''}</h3>`}
-                      <p class="card-sub">${esc(s.className)} (${esc(s.ascendancyName)}) · ${esc(s.mainSkill)} · Lv ${o.level}</p>
+                      <p class="card-sub">${esc(s.className)} (${esc(s.ascendancyName)}) · ${esc(s.mainSkill)} · Lv ${o.level}${entry.rerolls?.length ? ` · ${entry.rerolls.length} reroll${entry.rerolls.length === 1 ? '' : 's'}` : ''}</p>
                     </div>
                   </div>
                   <div class="badges" style="margin-bottom:10px;">
@@ -1779,7 +1823,10 @@ async function main() {
       const found = savedBuilds.find((entry) => entry.id === id);
       if (!found) return;
       syncControlsFromOptions(found.options);
-      await regenerate();
+      seedInput.value = found.options.seed;
+      restoreRerollCounters(found.rerolls ?? []);
+      const reloaded = await replayBuildRerolls(data, found.options, found.rerolls, calcConfig);
+      applyBuildToUi(reloaded, { syncSaved: true });
       switchView('dashboard');
     } else if (action === 'delete') {
       savedBuilds = deleteSavedBuild(id);

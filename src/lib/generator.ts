@@ -27,6 +27,11 @@ import {
 } from './stats.ts';
 import { buildPobXml, encodePobCode } from './pob-export.ts';
 
+export type BuildRerollOp =
+  | { kind: 'item'; itemId: number; seed: string }
+  | { kind: 'support'; groupIdx: number; gemIdx: number; seed: string }
+  | { kind: 'tree'; seed: string };
+
 export interface GeneratedBuild {
   archetype: BuildArchetype;
   tree: GeneratedTree;
@@ -34,6 +39,7 @@ export interface GeneratedBuild {
   gear: GeneratedGear;
   defenses: ProjectedDefenses;
   offense: ProjectedOffense;
+  rerolls?: BuildRerollOp[];
   xml: string;
   pobCode: string;
 }
@@ -320,7 +326,7 @@ function buildCoreCandidate(data: GameData, options: BuildOptions, rng: Rng) {
   return { archetype, tree, skills: finalSkills, gear, defenses, offense };
 }
 
-export async function generateBuild(data: GameData, options: BuildOptions): Promise<GeneratedBuild> {
+function generateCoreBuild(data: GameData, options: BuildOptions) {
   const t = options.targets;
   const targetKey = serializeTargetsKey(t);
   const baseSeedKey =
@@ -339,25 +345,41 @@ export async function generateBuild(data: GameData, options: BuildOptions): Prom
     }
   }
 
-  return finalizeGeneratedBuild(data, bestCandidate);
+  return bestCandidate;
+}
+
+export async function generateBuild(data: GameData, options: BuildOptions): Promise<GeneratedBuild> {
+  return finalizeGeneratedBuild(data, generateCoreBuild(data, options));
+}
+
+interface BuildCoreState {
+  archetype: BuildArchetype;
+  tree: GeneratedTree;
+  skills: GeneratedSkills;
+  gear: GeneratedGear;
+  defenses?: ProjectedDefenses;
+  offense?: ProjectedOffense;
+  rerolls?: BuildRerollOp[];
 }
 
 async function finalizeGeneratedBuild(
   data: GameData,
-  core: {
-    archetype: BuildArchetype;
-    tree: GeneratedTree;
-    skills: GeneratedSkills;
-    gear: GeneratedGear;
-    defenses?: ProjectedDefenses;
-    offense?: ProjectedOffense;
-  },
+  core: BuildCoreState,
   calcConfig?: CalcConfig,
 ): Promise<GeneratedBuild> {
   const cfg = calcConfig ?? DEFAULT_CALC_CONFIG;
   const defenses = core.defenses ?? computeProjectedDefenses(data, core.archetype, core.tree, core.skills, core.gear, cfg);
   const offense = core.offense ?? computeProjectedOffense(data, core.archetype, core.tree, core.skills, core.gear, cfg);
-  const fullCore = { ...core, defenses, offense };
+  const rerolls = core.rerolls && core.rerolls.length > 0 ? core.rerolls : undefined;
+  const fullCore = {
+    archetype: core.archetype,
+    tree: core.tree,
+    skills: core.skills,
+    gear: core.gear,
+    defenses,
+    offense,
+    ...(rerolls ? { rerolls } : {}),
+  };
   const xml = buildPobXml({ ...fullCore, data, calcConfig });
   const pobCode = await encodePobCode(xml);
   return { ...fullCore, xml, pobCode };
@@ -375,37 +397,37 @@ export async function recomputeBuildWithCalcConfig(
       tree: build.tree,
       skills: build.skills,
       gear: build.gear,
+      rerolls: build.rerolls,
     },
     calcConfig,
   );
 }
 
-export async function rerollBuildItem(
+function applyItemRerollCore(
   data: GameData,
-  build: GeneratedBuild,
+  core: BuildCoreState,
   itemId: number,
   rerollSeed: string,
-  calcConfig?: CalcConfig,
-): Promise<GeneratedBuild> {
+): BuildCoreState {
   const rng = new Rng(rerollSeed);
-  const oldItem = build.gear.items.find((it) => it.id === itemId);
-  if (!oldItem) return build;
+  const oldItem = core.gear.items.find((it) => it.id === itemId);
+  if (!oldItem) return core;
 
-  let nextTree = build.tree;
+  let nextTree = core.tree;
   let clusterReplacement: GeneratedItem | undefined;
 
-  if (oldItem.base.subType === 'Cluster' && oldItem.jewelNodeId !== undefined && build.tree.clusterJewels) {
+  if (oldItem.base.subType === 'Cluster' && oldItem.jewelNodeId !== undefined && core.tree.clusterJewels) {
     const cjRes = rerollClusterJewelSocket(
       data,
-      build.archetype,
+      core.archetype,
       rng.fork('cluster'),
-      build.tree.clusterNodes ?? {},
-      build.tree.clusterJewels,
-      build.tree.nodes,
+      core.tree.clusterNodes ?? {},
+      core.tree.clusterJewels,
+      core.tree.nodes,
       oldItem.jewelNodeId,
-      build.tree.pointsBudget,
-      build.tree.pointsUsed,
-      (s) => scoreStatsText(s, build.archetype),
+      core.tree.pointsBudget,
+      core.tree.pointsUsed,
+      (s) => scoreStatsText(s, core.archetype),
     );
     if (cjRes) {
       const nextNotables = cjRes.nodes
@@ -413,21 +435,21 @@ export async function rerollBuildItem(
         .filter((n) => n && n.t === 'notable' && !n.a)
         .map((n) => n.n);
       nextTree = {
-        ...build.tree,
+        ...core.tree,
         nodes: cjRes.nodes,
         clusterNodes: cjRes.clusterNodes,
         clusterJewels: cjRes.clusterJewels,
         pointsUsed: cjRes.pointsUsed,
         summary: {
-          ...build.tree.summary,
+          ...core.tree.summary,
           notables: nextNotables,
         },
         url: encodeTreeUrl(
           data.tree.urlVersion,
-          build.tree.classId,
-          build.tree.ascendClassId,
+          core.tree.classId,
+          core.tree.ascendClassId,
           cjRes.nodes,
-          build.tree.masteryEffects,
+          core.tree.masteryEffects,
           data.tree,
         ),
       };
@@ -446,42 +468,50 @@ export async function rerollBuildItem(
 
   const nextGear = rerollGearItem(
     data,
-    build.archetype,
+    core.archetype,
     nextTree,
-    build.skills,
-    build.gear,
+    core.skills,
+    core.gear,
     itemId,
     rng.fork('gear'),
     clusterReplacement,
   );
-  const reconciled = reconcileSkillsWithGear(data, build.archetype, build.skills, nextGear);
-  return finalizeGeneratedBuild(
-    data,
-    {
-      archetype: build.archetype,
-      tree: nextTree,
-      skills: reconciled.skills,
-      gear: reconciled.gear,
-    },
-    calcConfig,
-  );
+  const reconciled = reconcileSkillsWithGear(data, core.archetype, core.skills, nextGear);
+  return {
+    archetype: core.archetype,
+    tree: nextTree,
+    skills: reconciled.skills,
+    gear: reconciled.gear,
+    rerolls: [...(core.rerolls ?? []), { kind: 'item', itemId, seed: rerollSeed }],
+  };
 }
 
-export async function rerollBuildSupportGem(
+export async function rerollBuildItem(
   data: GameData,
   build: GeneratedBuild,
-  groupIdx: number,
-  gemIdx: number,
+  itemId: number,
   rerollSeed: string,
   calcConfig?: CalcConfig,
 ): Promise<GeneratedBuild> {
+  const nextCore = applyItemRerollCore(data, build, itemId, rerollSeed);
+  if (nextCore === build) return build;
+  return finalizeGeneratedBuild(data, nextCore, calcConfig);
+}
+
+function applySupportRerollCore(
+  data: GameData,
+  core: BuildCoreState,
+  groupIdx: number,
+  gemIdx: number,
+  rerollSeed: string,
+): BuildCoreState {
   const rng = new Rng(rerollSeed);
-  const slotSpecs = getGearSocketSpecs(build.gear, build.archetype.options.level);
-  const nextSkills = rerollSupportGem(data, build.archetype, build.skills, groupIdx, gemIdx, rng.fork('skills'), slotSpecs);
-  if (nextSkills === build.skills) return build;
+  const slotSpecs = getGearSocketSpecs(core.gear, core.archetype.options.level);
+  const nextSkills = rerollSupportGem(data, core.archetype, core.skills, groupIdx, gemIdx, rng.fork('skills'), slotSpecs);
+  if (nextSkills === core.skills) return core;
 
   const reqAttrs = { ...nextSkills.maxReq };
-  const nextItems = build.gear.items.map((it) => {
+  const nextItems = core.gear.items.map((it) => {
     if (it.base.type !== 'Flask' && it.base.subType !== 'Cluster') {
       if (it.base.req.str) reqAttrs.str = Math.max(reqAttrs.str, it.base.req.str);
       if (it.base.req.dex) reqAttrs.dex = Math.max(reqAttrs.dex, it.base.req.dex);
@@ -492,38 +522,43 @@ export async function rerollBuildSupportGem(
   });
 
   const nextGear: GeneratedGear = {
-    ...build.gear,
+    ...core.gear,
     items: nextItems,
     requiredAttributes: reqAttrs,
   };
 
-  return finalizeGeneratedBuild(
-    data,
-    {
-      archetype: build.archetype,
-      tree: build.tree,
-      skills: nextSkills,
-      gear: nextGear,
-    },
-    calcConfig,
-  );
+  return {
+    archetype: core.archetype,
+    tree: core.tree,
+    skills: nextSkills,
+    gear: nextGear,
+    rerolls: [...(core.rerolls ?? []), { kind: 'support', groupIdx, gemIdx, seed: rerollSeed }],
+  };
 }
 
-/**
- * Reroll only the passive tree (and any newly opened/relocated tree jewel sockets)
- * of an existing GeneratedBuild, leaving archetype, skills, equipment, flasks, and Abyss jewels intact.
- */
-export async function rerollBuildTree(
+export async function rerollBuildSupportGem(
   data: GameData,
   build: GeneratedBuild,
+  groupIdx: number,
+  gemIdx: number,
   rerollSeed: string,
   calcConfig?: CalcConfig,
 ): Promise<GeneratedBuild> {
+  const nextCore = applySupportRerollCore(data, build, groupIdx, gemIdx, rerollSeed);
+  if (nextCore === build) return build;
+  return finalizeGeneratedBuild(data, nextCore, calcConfig);
+}
+
+function applyTreeRerollCore(
+  data: GameData,
+  core: BuildCoreState,
+  rerollSeed: string,
+): BuildCoreState {
   const rng = new Rng(rerollSeed);
-  const cfg = calcConfig ?? DEFAULT_CALC_CONFIG;
-  const origKey = build.tree.nodes.join(',');
-  const hasTargets = hasActiveTargets(build.archetype.options.targets);
-  const isHC = build.archetype.options.leagueMode === 'hardcore';
+  const cfg = DEFAULT_CALC_CONFIG;
+  const origKey = core.tree.nodes.join(',');
+  const hasTargets = hasActiveTargets(core.archetype.options.targets);
+  const isHC = core.archetype.options.leagueMode === 'hardcore';
 
   const scoreTreeCand = (cand: {
     archetype: BuildArchetype;
@@ -545,22 +580,22 @@ export async function rerollBuildTree(
     const tryRng = rng.fork(`tree-${i}`);
     const candTree = generatePassiveTree(
       data,
-      build.archetype,
+      core.archetype,
       tryRng,
-      build.skills.maxReq,
-      build.skills.manaReservedPct,
+      core.skills.maxReq,
+      core.skills.manaReservedPct,
     );
     const candGear = syncGearWithNewTree(
       data,
-      build.archetype,
+      core.archetype,
       candTree,
-      build.skills,
-      build.gear,
+      core.skills,
+      core.gear,
       tryRng.fork('jewels'),
     );
     const addedTreeAttrs = patchTreeAttributes(
       data,
-      build.archetype,
+      core.archetype,
       candTree,
       candGear.requiredAttributes,
       candGear.attributes,
@@ -569,9 +604,9 @@ export async function rerollBuildTree(
     candGear.attributes.dex += addedTreeAttrs.dex;
     candGear.attributes.int += addedTreeAttrs.int;
 
-    const defenses = computeProjectedDefenses(data, build.archetype, candTree, build.skills, candGear, cfg);
-    const offense = computeProjectedOffense(data, build.archetype, candTree, build.skills, candGear, cfg);
-    const score = scoreTreeCand({ archetype: build.archetype, defenses, offense });
+    const defenses = computeProjectedDefenses(data, core.archetype, candTree, core.skills, candGear, cfg);
+    const offense = computeProjectedOffense(data, core.archetype, candTree, core.skills, candGear, cfg);
+    const score = scoreTreeCand({ archetype: core.archetype, defenses, offense });
 
     if (!bestAny || score > bestAny.score) {
       bestAny = { tree: candTree, gear: candGear, score };
@@ -583,14 +618,48 @@ export async function rerollBuildTree(
   }
 
   const chosen = bestDistinct ?? bestAny!;
-  return finalizeGeneratedBuild(
-    data,
-    {
-      archetype: build.archetype,
-      tree: chosen.tree,
-      skills: build.skills,
-      gear: chosen.gear,
-    },
-    calcConfig,
-  );
+  return {
+    archetype: core.archetype,
+    tree: chosen.tree,
+    skills: core.skills,
+    gear: chosen.gear,
+    rerolls: [...(core.rerolls ?? []), { kind: 'tree', seed: rerollSeed }],
+  };
+}
+
+/**
+ * Reroll only the passive tree (and any newly opened/relocated tree jewel sockets)
+ * of an existing GeneratedBuild, leaving archetype, skills, equipment, flasks, and Abyss jewels intact.
+ */
+export async function rerollBuildTree(
+  data: GameData,
+  build: GeneratedBuild,
+  rerollSeed: string,
+  calcConfig?: CalcConfig,
+): Promise<GeneratedBuild> {
+  const nextCore = applyTreeRerollCore(data, build, rerollSeed);
+  return finalizeGeneratedBuild(data, nextCore, calcConfig);
+}
+
+/**
+ * Deterministically reconstruct a saved build and replay any recorded item, support gem,
+ * or passive tree rerolls on top of it.
+ */
+export async function replayBuildRerolls(
+  data: GameData,
+  options: BuildOptions,
+  rerolls?: BuildRerollOp[],
+  calcConfig?: CalcConfig,
+): Promise<GeneratedBuild> {
+  let core: BuildCoreState = generateCoreBuild(data, options);
+  for (const op of rerolls ?? []) {
+    if (op.kind === 'item') {
+      core = applyItemRerollCore(data, core, op.itemId, op.seed);
+    } else if (op.kind === 'support') {
+      core = applySupportRerollCore(data, core, op.groupIdx, op.gemIdx, op.seed);
+    } else if (op.kind === 'tree') {
+      core = applyTreeRerollCore(data, core, op.seed);
+    }
+  }
+  return finalizeGeneratedBuild(data, core, calcConfig);
 }
