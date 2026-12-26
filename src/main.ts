@@ -90,35 +90,34 @@ interface NavItemDef {
   label: string;
   shortLabel: string;
   icon: keyof typeof ICONS;
-  pillId?: 'pts' | 'links' | 'saved';
-  defaultPill?: string;
+  pillId?: 'saved';
 }
 
 const NAV_ITEMS: NavItemDef[] = [
   { view: 'dashboard', label: 'Dashboard', shortLabel: 'Home', icon: 'dashboard' },
-  { view: 'tree', label: 'Passive Tree', shortLabel: 'Tree', icon: 'tree', pillId: 'pts', defaultPill: '115' },
-  { view: 'skills', label: 'Skill Gems', shortLabel: 'Gems', icon: 'skills', pillId: 'links', defaultPill: '6L' },
+  { view: 'tree', label: 'Passive Tree', shortLabel: 'Tree', icon: 'tree' },
+  { view: 'skills', label: 'Skill Gems', shortLabel: 'Gems', icon: 'skills' },
   { view: 'gear', label: 'Gear & Flasks', shortLabel: 'Gear', icon: 'gear' },
   { view: 'export', label: 'PoB Export', shortLabel: 'Export', icon: 'export' },
-  { view: 'saved', label: 'Saved Builds', shortLabel: 'Saved', icon: 'saved', pillId: 'saved', defaultPill: '0' },
+  { view: 'saved', label: 'Saved Builds', shortLabel: 'Saved', icon: 'saved', pillId: 'saved' },
 ];
 
-function renderNavItems(variant: 'sidebar' | 'bottom'): string {
+function renderNavItems(variant: 'tabs' | 'bottom'): string {
   return NAV_ITEMS.map((item) => {
     const active = item.view === 'dashboard' ? ' active' : '';
-    if (variant === 'sidebar') {
+    if (variant === 'tabs') {
       return `
-        <button type="button" class="nav-item${active}" data-view="${item.view}">
-          <span class="nav-icon">${svgIcon(ICONS[item.icon])}</span>
-          <span class="nav-label">${item.label}</span>
-          ${item.pillId ? `<span class="nav-pill" data-nav-pill="${item.pillId}">${item.defaultPill ?? ''}</span>` : ''}
+        <button type="button" class="view-tab${active}" data-view="${item.view}">
+          ${svgIcon(ICONS[item.icon], 'view-tab-icon')}
+          <span>${item.label}</span>
+          ${item.pillId ? `<span class="tab-count" data-nav-pill="${item.pillId}" hidden></span>` : ''}
         </button>`;
     }
     return `
       <button type="button" class="mobile-nav-btn${active}" data-view="${item.view}" aria-label="${item.label}" title="${item.label}">
         <span class="mobile-nav-icon-wrap">
           ${svgIcon(ICONS[item.icon], 'mobile-nav-icon')}
-          ${item.pillId ? `<span class="mobile-nav-badge" data-nav-pill="${item.pillId}">${item.defaultPill ?? ''}</span>` : ''}
+          ${item.pillId ? `<span class="mobile-nav-badge" data-nav-pill="${item.pillId}" hidden></span>` : ''}
         </span>
         <span class="mobile-nav-label">${item.shortLabel}</span>
       </button>`;
@@ -189,12 +188,8 @@ async function main() {
           <button type="button" class="drawer-close-btn" id="drawer-close-btn" aria-label="Close build settings" title="Close">${svgIcon(ICONS.close)}</button>
         </div>
 
-        <nav class="nav-list" id="sidebar-nav">
-          ${renderNavItems('sidebar')}
-        </nav>
-
         <div class="sidebar-section">
-          <div class="section-caption">Build Knobs</div>
+          <div class="section-caption">Build Generator</div>
 
           <div class="knob">
             <div class="knob-label">League Mode</div>
@@ -271,12 +266,14 @@ async function main() {
           </div>
           <div class="target-rows" id="target-rows"></div>
           <div class="target-empty-hint" id="target-empty-hint">No targets set — click + Add to steer stats.</div>
-        </div>
 
-        <div class="promo-card">
-          <h3>Roll a New Build</h3>
-          <p id="sidebar-knob-summary">Softcore · Trade · Level 92</p>
-          <button type="button" class="promo-btn" id="reroll-btn">Randomize Build</button>
+          <div class="generator-actions">
+            <button type="button" class="generator-reroll-btn" id="reroll-btn" title="Randomize Build">
+              ${svgIcon(ICONS.reroll, 'btn-icon')}
+              <span class="reroll-label">Randomize Build</span>
+            </button>
+            <div class="pending-note" id="pending-note" hidden>Settings changed — re-roll to apply</div>
+          </div>
         </div>
 
         <button type="button" class="collapse-btn" id="collapse-btn" title="Collapse or expand sidebar">
@@ -333,6 +330,10 @@ async function main() {
           </div>
         </header>
 
+        <nav class="view-tabs" id="workspace-nav" aria-label="Primary navigation">
+          ${renderNavItems('tabs')}
+        </nav>
+
         <section class="view-panel active" id="view-dashboard"></section>
 
         <section class="view-panel" id="view-tree">
@@ -379,8 +380,8 @@ async function main() {
   const clearTargetsBtn = document.getElementById('clear-targets-btn') as HTMLButtonElement;
   let activeTargetKeys: TargetStatKey[] = [];
   const seedInput = document.getElementById('seed-input') as HTMLInputElement;
-  const knobSummaryEl = document.getElementById('sidebar-knob-summary')!;
-  const promoCardEl = knobSummaryEl.closest('.promo-card')!;
+  const rerollBtn = document.getElementById('reroll-btn') as HTMLButtonElement;
+  const pendingNoteEl = document.getElementById('pending-note')!;
   const officialTreeLink = document.getElementById('official-tree-link') as HTMLAnchorElement;
   const saveBuildBtn = document.getElementById('save-build-btn') as HTMLButtonElement;
   let saveFlashTimer: number | null = null;
@@ -399,9 +400,10 @@ async function main() {
     mobileMenuBtn.setAttribute('aria-expanded', String(open));
   };
 
-  const setNavPill = (pillId: 'pts' | 'links' | 'saved', value: string) => {
-    document.querySelectorAll(`[data-nav-pill="${pillId}"]`).forEach((el) => {
-      el.textContent = value;
+  const setSavedCount = (count: number) => {
+    document.querySelectorAll<HTMLElement>('[data-nav-pill="saved"]').forEach((el) => {
+      el.textContent = String(count);
+      el.hidden = count === 0;
     });
   };
 
@@ -439,7 +441,7 @@ async function main() {
     activeView = view;
     setDrawerOpen(false);
     gemTooltip.classList.add('hidden');
-    document.querySelectorAll('#sidebar-nav .nav-item, #mobile-bottom-nav .mobile-nav-btn').forEach((b) => {
+    document.querySelectorAll('#workspace-nav .view-tab, #mobile-bottom-nav .mobile-nav-btn').forEach((b) => {
       b.classList.toggle('active', (b as HTMLElement).dataset.view === view);
     });
     document.querySelectorAll('.view-panel').forEach((p) => {
@@ -573,20 +575,14 @@ async function main() {
   }
 
   function updateKnobSummary() {
-    const modeLabel = options.leagueMode === 'hardcore' ? 'Hardcore' : 'Softcore';
-    const ecoLabel = options.economy === 'ssf' ? 'SSF' : 'Trade';
-    const targetTag = hasActiveTargets(options.targets) ? ' · Targeted' : '';
     const dirty = hasPendingSidebarChanges();
-    knobSummaryEl.textContent = `${modeLabel} · ${ecoLabel} · Level ${options.level}${targetTag}${dirty ? ' · Pending' : ''}`;
-    promoCardEl.classList.toggle('has-pending', dirty);
+    rerollBtn.classList.toggle('has-pending', dirty);
+    pendingNoteEl.hidden = !dirty;
     mobilePendingDot.hidden = !dirty;
   }
 
   function updateSidebarMeta(b: GeneratedBuild) {
     updateKnobSummary();
-    setNavPill('pts', String(b.tree.pointsUsed));
-    const mainLinks = b.skills.groups[0]?.gems.length ?? 6;
-    setNavPill('links', `${mainLinks}L`);
     officialTreeLink.href = b.tree.url;
   }
 
@@ -647,7 +643,7 @@ async function main() {
   }
 
   function updateSavedUiState() {
-    setNavPill('saved', String(savedBuilds.length));
+    setSavedCount(savedBuilds.length);
     const sig = buildOptionsSignature(currentBuild?.archetype.options ?? options);
     const matched = savedBuilds.find((e) => e.id === sig);
     const isSavedExact = Boolean(matched && sameRerolls(matched.rerolls, currentBuild?.rerolls));
@@ -736,8 +732,6 @@ async function main() {
     const r = b.gear.resists;
     const at = b.gear.attributes;
     const req = b.gear.requiredAttributes;
-    const mainGems = b.skills.groups[0]?.gems ?? [];
-    const mainLinksText = mainGems.map((g) => g.gem.name).join(' · ') || a.mainSkill.name;
     const pantheonMaj = data.pantheons.major.find((p) => p.id === a.pantheonMajor)?.name ?? a.pantheonMajor;
     const pantheonMin = data.pantheons.minor.find((p) => p.id === a.pantheonMinor)?.name ?? a.pantheonMinor;
 
@@ -745,50 +739,44 @@ async function main() {
     const o = b.offense;
     const reserved = Math.min(100, b.skills.manaReservedPct);
     const unreservedMana = d.maxMana === 0 ? 0 : Math.max(0, d.maxMana - Math.ceil((d.maxMana * reserved) / 100));
-    const uniques = b.gear.items.filter((i) => i.rarity === 'UNIQUE');
     const ascNotableNodes = b.tree.ascendancyNodes
       .map((id) => ({ id, node: data.tree.nodes[id] }))
       .filter((x) => x.node && (x.node.t === 'notable' || x.node.mco));
     const keystoneNodes = b.tree.nodes
       .map((id) => ({ id, node: b.tree.clusterNodes?.[id] ?? data.tree.nodes[id] }))
       .filter((x) => x.node && x.node.t === 'keystone');
-    const notableNodes = b.tree.nodes
-      .map((id) => ({ id, node: b.tree.clusterNodes?.[id] ?? data.tree.nodes[id] }))
-      .filter((x) => x.node && x.node.t === 'notable' && !x.node.a)
-      .slice(0, 8);
 
     const eleCapped = r.fire >= d.maxFireRes && r.cold >= d.maxColdRes && r.lightning >= d.maxLightRes;
+    const attrsAllMet = at.str >= req.str && at.dex >= req.dex && at.int >= req.int;
 
     const targetEval = evaluateBuildTargets(b);
     const fmtTargetActual = (val: number, unit: '' | '%') =>
       !Number.isFinite(val) ? 'Immune' : unit === '%' ? `${Math.round(val)}%` : Math.round(val).toLocaleString();
     const fmtTargetGoal = (val: number, unit: '' | '%') =>
       unit === '%' ? `${Math.round(val)}%` : Math.round(val).toLocaleString();
-    const targetTooltip = targetEval.items
-      .map((it) => `${it.met ? '✓' : '✗'} ${it.label}: ${fmtTargetActual(it.actual, it.unit)} / ${fmtTargetGoal(it.target, it.unit)}`)
-      .join('\n');
     const hasCustomCaps = d.maxFireRes !== 75 || d.maxColdRes !== 75 || d.maxLightRes !== 75 || d.maxChaosRes !== 75;
-    const resCapSummary = !hasCustomCaps
-      ? '75% default cap'
+    const resCapNote = !hasCustomCaps
+      ? ''
       : d.maxFireRes === d.maxColdRes && d.maxColdRes === d.maxLightRes && d.maxChaosRes === 75
-        ? `${d.maxFireRes}% raised ele cap`
-        : `${d.maxFireRes}/${d.maxColdRes}/${d.maxLightRes}% ele · ${d.maxChaosRes}% chaos cap`;
+        ? `Max ${d.maxFireRes}%`
+        : `Max ${d.maxFireRes}/${d.maxColdRes}/${d.maxLightRes}%`;
+    const fmtRes = (val: number, cap: number) =>
+      val >= cap
+        ? (cap === 75 ? `${cap}% (${val}%)` : `${cap}% / ${cap}% (${val}%)`)
+        : `${val}% / ${cap}%`;
 
     document.getElementById('view-dashboard')!.innerHTML = `
-      <div class="bento-card">
+      <div class="bento-card dash-hero">
         <div class="card-head">
           <div>
             <h2 class="hero-title">${esc(a.title)}</h2>
-            <p class="card-sub">Level ${a.options.level} ${esc(a.classData.name)} (${esc(a.ascendancy.name)}) · ${esc(mainLinksText)}</p>
+            <p class="card-sub">Level ${a.options.level} ${esc(a.classData.name)} · ${esc(a.ascendancy.name)}</p>
             <div class="badges">
               <span class="badge ${a.options.leagueMode === 'hardcore' ? 'badge-hc' : 'badge-sc'}">${esc(a.options.leagueMode)}</span>
               <span class="badge ${a.options.economy === 'ssf' ? 'badge-ssf' : 'badge-trade'}">${esc(a.options.economy)}</span>
               <span class="badge">${esc(a.damageStyle)}</span>
               <span class="badge">${esc(a.defenseStyle)}</span>
               <span class="badge">${esc(a.critMode === 'crit' ? 'Crit' : a.critMode === 'dot' ? 'DoT' : 'Non-Crit')}</span>
-              ${targetEval.active
-                ? `<span class="badge ${targetEval.metAll ? 'badge-ssf' : 'badge-hc'}" title="${esc(targetTooltip)}">${targetEval.metAll ? `Targets Met (${targetEval.metCount}/${targetEval.totalCount})` : `Closest Match (${targetEval.metCount}/${targetEval.totalCount})`}</span>`
-                : ''}
             </div>
             ${targetEval.active
               ? `<div class="target-status-strip">${targetEval.items
@@ -842,228 +830,181 @@ async function main() {
                 </div>
               </div>
             </div>
-            <button type="button" class="btn btn-sm card-jump-btn" data-jump="tree" title="View Tree" aria-label="View Tree"><span class="btn-label">View Tree</span>${svgIcon(ICONS.arrowRight, 'btn-icon')}</button>
           </div>
         </div>
 
-        <div class="hero-metrics">
-          <div class="hero-metric hero-metric-col">
-            <div class="hero-metric-top">
-              <div>
-                <div class="kpi-label">Projected ${esc(o.dpsMode)}</div>
-                <div class="kpi-value hero-dps-val">${o.dpsMode === 'Support' ? 'Link Buff' : `${o.totalDps.toLocaleString()} DPS`}</div>
-              </div>
-              <span class="kpi-tag">Lv ${o.skillLevel}</span>
+        <div class="hero-summary">
+          <div class="dash-col">
+            <div class="dash-col-head">
+              <span class="dash-col-label">Projected ${esc(o.dpsMode)}</span>
+              <span class="dash-col-meta">Lv ${o.skillLevel}</span>
             </div>
-            <div class="hero-dps-stats">
+            <div class="dash-dps-val">${o.dpsMode === 'Support' ? 'Link Buff' : `${o.totalDps.toLocaleString()} DPS`}</div>
+            <div class="dash-dps-inline">
               ${o.dpsMode === 'Support'
-                ? '<div class="hero-dps-stat"><span>Role</span><strong>Allied Link Buff</strong></div>'
+                ? '<div><span>Role</span> <strong>Allied Link Buff</strong></div>'
                 : `
-                  <div class="hero-dps-stat"><span>Avg Damage</span><strong>${o.hitDmg.toLocaleString()}</strong></div>
-                  <div class="hero-dps-stat"><span>${o.dpsMode === 'DoT DPS' ? 'DoT Multi' : 'Rate'}</span><strong>${esc(o.rateLabel)}</strong></div>
-                  <div class="hero-dps-stat"><span>Inc Damage</span><strong>+${o.incDamagePct}%</strong></div>
-                  <div class="hero-dps-stat"><span>Crit</span><strong>${o.critChancePct > 0 ? `${o.critChancePct}% / ${o.critMultiPct}%` : 'Non-Crit'}</strong></div>
+                  <div><span>Avg Damage</span> <strong>${o.hitDmg.toLocaleString()}</strong></div>
+                  <div><span>${o.dpsMode === 'DoT DPS' ? 'DoT Multi' : 'Rate'}</span> <strong>${esc(o.rateLabel)}</strong></div>
+                  <div><span>Inc Damage</span> <strong>+${o.incDamagePct}%</strong></div>
+                  <div><span>Crit</span> <strong>${o.critChancePct > 0 ? `${o.critChancePct}% / ${o.critMultiPct}%` : 'Non-Crit'}</strong></div>
                 `}
             </div>
           </div>
-          <div class="hero-metric hero-metric-col">
-            <div class="hero-metric-top">
-              <div>
-                <div class="kpi-label">Ascendancy &amp; Keystones</div>
-                <div class="kpi-value">${esc(a.ascendancy.name)}</div>
-              </div>
-              <span class="kpi-tag kpi-tag-hover" tabindex="0" data-hover-keystones="1">${keystoneNodes.length} KS</span>
+
+          <div class="dash-col">
+            <div class="dash-col-head">
+              <span class="dash-col-label">Ascendancy${keystoneNodes.length ? ' &amp; Keystones' : ''}</span>
             </div>
-            <div class="pill-list">
-              ${ascNotableNodes.map(({ id, node }) => `<span class="pill pill-hover pill-accent" tabindex="0" data-hover-node="${id}">${esc(node.n)}</span>`).join('')}
+            <div class="dash-node-list">
+              ${ascNotableNodes.map(({ id, node }) => `<span class="dash-node-item is-asc" tabindex="0" data-hover-node="${id}">${esc(node.n)}</span>`).join('')}
+              ${keystoneNodes.map(({ id, node }) => `<span class="dash-node-item is-ks" tabindex="0" data-hover-node="${id}">${esc(node.n)}</span>`).join('')}
             </div>
           </div>
-          <div class="hero-metric hero-metric-col">
-            <div class="kpi-label">Bandit &amp; Pantheon</div>
-            <div class="pill-list">
-              <span class="pill pill-hover" tabindex="0" data-hover-bandit="${esc(a.bandit)}">${a.bandit === 'None' ? 'Kill All (Eramir)' : `Help ${esc(a.bandit)}`}</span>
-              <span class="pill pill-hover pill-accent" tabindex="0" data-hover-pantheon="${esc(a.pantheonMajor)}">${esc(pantheonMaj)}</span>
-              <span class="pill pill-hover" tabindex="0" data-hover-pantheon="${esc(a.pantheonMinor)}">${esc(pantheonMin)}</span>
+
+          <div class="dash-col">
+            <div class="dash-col-head">
+              <span class="dash-col-label">Bandit &amp; Pantheon</span>
+            </div>
+            <div class="dash-bp-list">
+              <div class="dash-bp-row">
+                <span class="dash-bp-label">Bandit</span>
+                <span class="dash-hover-link" tabindex="0" data-hover-bandit="${esc(a.bandit)}">${a.bandit === 'None' ? 'Kill All (Eramir)' : `Help ${esc(a.bandit)}`}</span>
+              </div>
+              <div class="dash-bp-row">
+                <span class="dash-bp-label">Major</span>
+                <span class="dash-hover-link" tabindex="0" data-hover-pantheon="${esc(a.pantheonMajor)}">${esc(pantheonMaj)}</span>
+              </div>
+              <div class="dash-bp-row">
+                <span class="dash-bp-label">Minor</span>
+                <span class="dash-hover-link" tabindex="0" data-hover-pantheon="${esc(a.pantheonMinor)}">${esc(pantheonMin)}</span>
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      <div class="bento-row-2">
-        <div class="bento-card">
-          <div class="card-head">
-            <div>
-              <h3>Resistances</h3>
-              <p class="card-sub">Post-Kitava (-60%) vs ${esc(resCapSummary)}</p>
+      <div class="bento-card dash-stats">
+        <div class="dash-stats-grid">
+          <div class="dash-stats-col">
+            <div class="dash-section-head">
+              <h3>Defenses &amp; Mitigation</h3>
             </div>
-            <span class="badge">${eleCapped ? 'Ele Capped' : 'Uncapped'}</span>
-          </div>
-          <div class="meter-stack">
-            ${meterHtml('Fire Resistance', `${Math.min(d.maxFireRes, r.fire)}% / ${d.maxFireRes}% (${r.fire}%)`, (Math.max(0, r.fire) / d.maxFireRes) * 100, '#ef4444')}
-            ${meterHtml('Cold Resistance', `${Math.min(d.maxColdRes, r.cold)}% / ${d.maxColdRes}% (${r.cold}%)`, (Math.max(0, r.cold) / d.maxColdRes) * 100, '#3b82f6')}
-            ${meterHtml('Lightning Resistance', `${Math.min(d.maxLightRes, r.lightning)}% / ${d.maxLightRes}% (${r.lightning}%)`, (Math.max(0, r.lightning) / d.maxLightRes) * 100, '#eab308')}
-            ${b.tree.summary.keystones.includes('Chaos Inoculation')
-              ? meterHtml('Chaos Resistance (CI)', 'Immune (CI)', 100, '#8b5cf6')
-              : meterHtml('Chaos Resistance', `${Math.min(d.maxChaosRes, r.chaos)}% / ${d.maxChaosRes}% (${r.chaos}%)`, (Math.max(0, r.chaos) / d.maxChaosRes) * 100, '#8b5cf6')}
-          </div>
-        </div>
-
-        <div class="bento-card">
-          <div class="card-head">
-            <div>
-              <h3>Attribute Requirements</h3>
-              <p class="card-sub">Total attributes vs highest gem &amp; gear requirement</p>
-            </div>
-            <span class="badge">${at.str >= req.str && at.dex >= req.dex && at.int >= req.int ? 'All Met' : 'Deficit'}</span>
-          </div>
-          <div class="meter-stack">
-            ${meterHtml('Strength', `${at.str} / ${req.str} req`, req.str > 0 ? (at.str / req.str) * 100 : 100, 'var(--gem-r)')}
-            ${meterHtml('Dexterity', `${at.dex} / ${req.dex} req`, req.dex > 0 ? (at.dex / req.dex) * 100 : 100, 'var(--gem-g)')}
-            ${meterHtml('Intelligence', `${at.int} / ${req.int} req`, req.int > 0 ? (at.int / req.int) * 100 : 100, 'var(--gem-b)')}
-          </div>
-        </div>
-      </div>
-
-      <div class="bento-row-3">
-        <div class="bento-card">
-          <div class="card-head">
-            <div>
-              <h3>Defenses &amp; Max Hits</h3>
-              <p class="card-sub">Projected pools &amp; hit mitigation</p>
-            </div>
-            <button
-              type="button"
-              class="badge calcs-status-chip ${calcConfig.defensiveFlasksActive || calcConfig.guardSkillActive || calcConfig.enduranceCharges ? 'is-buffed' : ''}"
-              data-open-calcs="1"
-              title="Click to configure flasks, guard skills, and charges"
-            >${calcConfig.defensiveFlasksActive || calcConfig.guardSkillActive || calcConfig.enduranceCharges ? 'Buffed Max Hits' : 'Unbuffed Max Hits'}</button>
-          </div>
-          <div class="def-pool-grid">
-            <div class="def-stat-box">
-              <div class="def-stat-top">
-                <span class="def-stat-label">Max HP</span>
-                <span class="def-pct-badge" title="${d.lifePct}% increased maximum Life">${d.lifePct}%</span>
-              </div>
-              <span class="def-stat-val def-life">${d.maxLife.toLocaleString()}</span>
-            </div>
-            <div class="def-stat-box">
-              <div class="def-stat-top">
-                <span class="def-stat-label">Max ES</span>
-                <span class="def-pct-badge" title="${d.esPct}% increased maximum Energy Shield">${d.esPct}%</span>
-              </div>
-              <span class="def-stat-val def-es">${d.maxEs.toLocaleString()}</span>
-            </div>
-            <div class="def-stat-box">
-              <div class="def-stat-top">
-                <span class="def-stat-label">Max Mana</span>
-                <span class="def-pct-badge" title="${d.manaPct}% increased maximum Mana">${d.manaPct}%</span>
-              </div>
-              <span class="def-stat-val def-mana">${d.maxMana.toLocaleString()}</span>
-            </div>
-          </div>
-          <div class="def-mana-res" title="${reserved}% mana reserved — ${unreservedMana.toLocaleString()} of ${d.maxMana.toLocaleString()} mana available">
-            <div class="def-mana-top">
-              <span class="def-hit-name">Unreserved Mana</span>
-              <span class="def-hit-meta">${reserved}% res</span>
-              <span class="def-hit-val def-mana">${unreservedMana.toLocaleString()} mana</span>
-            </div>
-            <div class="meter-track def-mana-track">
-              <div class="meter-fill" style="width:${reserved}%;background:var(--lime);"></div>
-            </div>
-          </div>
-          <div class="def-hit-list">
-            <div class="def-hit-row">
-              <span class="def-hit-name">Phys Max Hit</span>
-              <span class="def-hit-meta">${d.armour.toLocaleString()} AR</span>
-              <span class="def-hit-val">${d.physMaxHit.toLocaleString()}</span>
-            </div>
-            <div class="def-hit-row">
-              <span class="def-hit-name">Ele Max Hit</span>
-              <span class="def-hit-meta">${d.spellSuppressPct >= 100 ? `${d.effEleRes}% Res · Spell ${d.spellEleMaxHit.toLocaleString()}` : `${d.effEleRes}% Res`}</span>
-              <span class="def-hit-val">${d.eleMaxHit.toLocaleString()}</span>
-            </div>
-            <div class="def-hit-row">
-              <span class="def-hit-name">Chaos Max Hit</span>
-              <span class="def-hit-meta">${d.chaosMaxHit === null ? 'CI' : `${d.effChaosRes}% Res`}</span>
-              <span class="def-hit-val ${d.chaosMaxHit === null ? 'def-immune' : ''}">${d.chaosMaxHit === null ? 'Immune' : d.chaosMaxHit.toLocaleString()}</span>
-            </div>
-            <div class="def-hit-row">
-              <span class="def-hit-name">Evasion</span>
-              <span class="def-hit-meta">${d.evadeChancePct}% Evade</span>
-              <span class="def-hit-val">${d.evasion.toLocaleString()}</span>
-            </div>
-            <div class="def-hit-row">
-              <span class="def-hit-name">Spell Suppression</span>
-              <span class="def-hit-meta">${d.spellSuppressPct > 0 ? `${d.spellSuppressPreventPct}% Prev${d.isSuppressLucky ? ' · Lucky' : ''}` : (d.spellDodgePct > 0 ? 'Acrobatics' : '0% Prev')}</span>
-              <span class="def-hit-val">${d.spellSuppressPct}%</span>
-            </div>
-            <div class="def-hit-row">
-              <span class="def-hit-name">Dodge (Atk / Spell)</span>
-              <span class="def-hit-meta">Cap 75%</span>
-              <span class="def-hit-val">${d.attackDodgePct}% / ${d.spellDodgePct}%</span>
-            </div>
-            <div class="def-hit-row">
-              <span class="def-hit-name">Block (Atk / Spell)</span>
-              <span class="def-hit-meta">Cap ${d.maxAttackBlockPct}% / ${d.maxSpellBlockPct}%</span>
-              <span class="def-hit-val">${d.attackBlockPct}% / ${d.spellBlockPct}%</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="bento-card">
-          <div class="card-head">
-            <div>
-              <h3>Keystones &amp; Notables</h3>
-              <p class="card-sub">${b.tree.summary.masteries.length} masteries · ${b.tree.jewelSockets.length} jewel sockets</p>
-            </div>
-            <div class="card-head-actions">
-              <button type="button" class="gear-reroll-btn" data-reroll-tree title="Reroll passive tree for this build" aria-label="Reroll passive tree">${svgIcon(ICONS.reroll)}</button>
-              <button type="button" class="btn btn-sm card-jump-btn" data-jump="tree" title="Inspect Tree" aria-label="Inspect Tree"><span class="btn-label">Inspect</span>${svgIcon(ICONS.arrowRight, 'btn-icon')}</button>
-            </div>
-          </div>
-          <div class="pill-list">
-            ${keystoneNodes.map(({ id, node }) => `<span class="pill pill-hover pill-accent" tabindex="0" data-hover-node="${id}">${esc(node.n)}</span>`).join('')}
-            ${notableNodes.map(({ id, node }) => `<span class="pill pill-hover" tabindex="0" data-hover-node="${id}">${esc(node.n)}</span>`).join('')}
-          </div>
-        </div>
-
-        <div class="bento-card">
-          <div class="card-head">
-            <div>
-              <h3>Loadout Highlights</h3>
-              <p class="card-sub">${b.gear.items.length} equipped · ${uniques.length} unique${uniques.length === 1 ? '' : 's'}</p>
-            </div>
-            <button type="button" class="btn btn-sm card-jump-btn" data-jump="gear" title="View Gear &amp; Flasks" aria-label="View Gear and Flasks"><span class="btn-label">Gear</span>${svgIcon(ICONS.arrowRight, 'btn-icon')}</button>
-          </div>
-          <div class="feed-list feed-list-compact">
-            ${(() => {
-              const uniqueItems = b.gear.items
-                .map((item, idx) => ({ item, idx }))
-                .filter(({ item }) => item.rarity === 'UNIQUE');
-              if (uniqueItems.length === 0) {
-                return '<div class="feed-row"><div class="feed-meta">No unique items equipped in this build</div></div>';
-              }
-              return uniqueItems.map(({ item, idx }) => `
-              <div class="feed-row feed-row-hover" tabindex="0" data-hover-item="${idx}" data-item-mode="full">
-                <div>
-                  <div class="feed-title item-name-${item.rarity}">${esc(item.name)}</div>
-                  <div class="feed-meta">${esc(item.baseName)}</div>
+            <div class="dash-pools">
+              <div class="dash-pool">
+                <span class="dash-pool-label">Life</span>
+                <div class="dash-pool-val-row">
+                  <span class="dash-pool-val def-life">${d.maxLife.toLocaleString()}</span>
+                  <span class="dash-pool-pct" title="${d.lifePct}% increased maximum Life">+${d.lifePct}%</span>
                 </div>
-                <span class="badge">${esc(item.slot)}</span>
               </div>
-            `).join('');
-            })()}
+              <div class="dash-pool">
+                <span class="dash-pool-label">Energy Shield</span>
+                <div class="dash-pool-val-row">
+                  <span class="dash-pool-val def-es">${d.maxEs.toLocaleString()}</span>
+                  <span class="dash-pool-pct" title="${d.esPct}% increased maximum Energy Shield">+${d.esPct}%</span>
+                </div>
+              </div>
+              <div class="dash-pool">
+                <span class="dash-pool-label">Mana</span>
+                <div class="dash-pool-val-row">
+                  <span class="dash-pool-val def-mana">${d.maxMana.toLocaleString()}</span>
+                  <span class="dash-pool-pct" title="${d.manaPct}% increased maximum Mana">+${d.manaPct}%</span>
+                </div>
+              </div>
+            </div>
+            <div class="dash-mana-bar" title="${reserved}% mana reserved — ${unreservedMana.toLocaleString()} of ${d.maxMana.toLocaleString()} mana available">
+              <div class="dash-mana-top">
+                <span class="dash-kv-name">Unreserved Mana</span>
+                <span class="dash-kv-meta">${reserved}% reserved</span>
+                <span class="dash-kv-val def-mana">${unreservedMana.toLocaleString()}</span>
+              </div>
+              <div class="meter-track dash-mana-track">
+                <div class="meter-fill" style="width:${reserved}%;background:var(--lime);"></div>
+              </div>
+            </div>
+            <div class="dash-kv-list">
+              <div class="dash-kv-row">
+                <span class="dash-kv-name">Phys Max Hit</span>
+                <span class="dash-kv-meta">${d.armour.toLocaleString()} AR</span>
+                <span class="dash-kv-val">${d.physMaxHit.toLocaleString()}</span>
+              </div>
+              <div class="dash-kv-row">
+                <span class="dash-kv-name">Ele Max Hit</span>
+                <span class="dash-kv-meta">${d.spellSuppressPct >= 100 ? `${d.effEleRes}% Res · Spell ${d.spellEleMaxHit.toLocaleString()}` : `${d.effEleRes}% Res`}</span>
+                <span class="dash-kv-val">${d.eleMaxHit.toLocaleString()}</span>
+              </div>
+              <div class="dash-kv-row">
+                <span class="dash-kv-name">Chaos Max Hit</span>
+                <span class="dash-kv-meta">${d.chaosMaxHit === null ? 'CI' : `${d.effChaosRes}% Res`}</span>
+                <span class="dash-kv-val ${d.chaosMaxHit === null ? 'def-immune' : ''}">${d.chaosMaxHit === null ? 'Immune' : d.chaosMaxHit.toLocaleString()}</span>
+              </div>
+              <div class="dash-kv-row">
+                <span class="dash-kv-name">Evasion</span>
+                <span class="dash-kv-meta">${d.evadeChancePct}% Evade</span>
+                <span class="dash-kv-val">${d.evasion.toLocaleString()}</span>
+              </div>
+              <div class="dash-kv-row">
+                <span class="dash-kv-name">Spell Suppression</span>
+                <span class="dash-kv-meta">${d.spellSuppressPct > 0 ? `${d.spellSuppressPreventPct}% Prev${d.isSuppressLucky ? ' · Lucky' : ''}` : (d.spellDodgePct > 0 ? 'Acrobatics' : '—')}</span>
+                <span class="dash-kv-val">${d.spellSuppressPct}%</span>
+              </div>
+              <div class="dash-kv-row">
+                <span class="dash-kv-name">Block (Atk / Spell)</span>
+                <span class="dash-kv-meta">Cap ${d.maxAttackBlockPct}% / ${d.maxSpellBlockPct}%</span>
+                <span class="dash-kv-val">${d.attackBlockPct}% / ${d.spellBlockPct}%</span>
+              </div>
+              ${d.attackDodgePct > 0 || d.spellDodgePct > 0 ? `
+                <div class="dash-kv-row">
+                  <span class="dash-kv-name">Dodge (Atk / Spell)</span>
+                  <span class="dash-kv-meta">Cap 75%</span>
+                  <span class="dash-kv-val">${d.attackDodgePct}% / ${d.spellDodgePct}%</span>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+
+          <div class="dash-stats-col dash-stats-col-right">
+            <div class="dash-section-head">
+              <h3>Resistances</h3>
+              <div class="dash-res-status">
+                ${resCapNote ? `<span class="dash-res-cap">${esc(resCapNote)}</span>` : ''}
+                <span class="dash-status-text ${eleCapped ? 'is-ok' : 'is-deficit'}">${eleCapped ? 'Ele Capped' : 'Uncapped'}</span>
+              </div>
+            </div>
+            <div class="meter-stack">
+              ${meterHtml('Fire', fmtRes(r.fire, d.maxFireRes), (Math.max(0, r.fire) / d.maxFireRes) * 100, '#ef4444')}
+              ${meterHtml('Cold', fmtRes(r.cold, d.maxColdRes), (Math.max(0, r.cold) / d.maxColdRes) * 100, '#3b82f6')}
+              ${meterHtml('Lightning', fmtRes(r.lightning, d.maxLightRes), (Math.max(0, r.lightning) / d.maxLightRes) * 100, '#eab308')}
+              ${b.tree.summary.keystones.includes('Chaos Inoculation')
+                ? meterHtml('Chaos', 'Immune (CI)', 100, '#8b5cf6')
+                : meterHtml('Chaos', fmtRes(r.chaos, d.maxChaosRes), (Math.max(0, r.chaos) / d.maxChaosRes) * 100, '#8b5cf6')}
+            </div>
+
+            <div class="dash-attrs">
+              <div class="dash-section-head">
+                <h3>Attributes</h3>
+                <span class="dash-status-text ${attrsAllMet ? 'is-ok' : 'is-deficit'}">${attrsAllMet ? 'All Met' : 'Deficit'}</span>
+              </div>
+              <div class="dash-attr-grid">
+                <div class="dash-attr-item">
+                  <span class="dash-attr-label"><i class="gem-dot gem-c1"></i>Strength</span>
+                  <span class="dash-attr-val"><strong class="${at.str >= req.str ? '' : 'is-deficit'}">${at.str}</strong> <span class="dash-attr-req">/ ${req.str}</span></span>
+                </div>
+                <div class="dash-attr-item">
+                  <span class="dash-attr-label"><i class="gem-dot gem-c2"></i>Dexterity</span>
+                  <span class="dash-attr-val"><strong class="${at.dex >= req.dex ? '' : 'is-deficit'}">${at.dex}</strong> <span class="dash-attr-req">/ ${req.dex}</span></span>
+                </div>
+                <div class="dash-attr-item">
+                  <span class="dash-attr-label"><i class="gem-dot gem-c3"></i>Intelligence</span>
+                  <span class="dash-attr-val"><strong class="${at.int >= req.int ? '' : 'is-deficit'}">${at.int}</strong> <span class="dash-attr-req">/ ${req.int}</span></span>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
     `;
-
-    document.querySelectorAll('#view-dashboard [data-jump]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const target = (btn as HTMLElement).dataset.jump as NavView;
-        switchView(target);
-      });
-    });
   }
 
   function renderTreeSide(b: GeneratedBuild) {
@@ -1130,7 +1071,7 @@ async function main() {
             <div class="card-head">
               <div>
                 <h3>${esc(grp.label)}</h3>
-                <p class="card-sub">${esc(grp.slot)} · ${grp.gems.length}-Link</p>
+                <p class="card-sub">${esc(grp.slot)}</p>
               </div>
               <span class="badge">${grp.gems.length}L</span>
             </div>
@@ -1430,21 +1371,6 @@ async function main() {
   };
 
   const showNodeTooltipFor = (el: HTMLElement) => {
-    if (el.dataset.hoverKeystones && currentBuild) {
-      const ks = currentBuild.tree.nodes
-        .map((id) => currentBuild?.tree.clusterNodes?.[id] ?? data.tree.nodes[id])
-        .filter((n) => n && n.t === 'keystone');
-      gemTooltip.innerHTML = ks.length
-        ? ks.map((k) => `
-            <div style="margin-bottom:8px;">
-              <div class="gt-head"><span>${esc(k.n)}</span><span class="gt-kind">Keystone</span></div>
-              <div class="gt-desc">${(k.s ?? []).map(esc).join('<br>')}</div>
-            </div>
-          `).join('')
-        : `<div class="gt-head"><span>Keystones</span></div><div class="gt-desc">No keystones allocated.</div>`;
-      positionFloatingTip(el);
-      return;
-    }
     const nodeId = Number(el.dataset.hoverNode);
     const n = currentBuild?.tree.clusterNodes?.[nodeId] ?? data.tree.nodes[nodeId];
     if (!n) return;
@@ -1456,80 +1382,6 @@ async function main() {
       </div>
       ${n.s?.length ? `<div class="gt-desc">${n.s.map(esc).join('<br>')}</div>` : ''}
     `;
-    positionFloatingTip(el);
-  };
-
-  const formatItemBaseLines = (item: GeneratedBuild['gear']['items'][number]): string[] => {
-    const out: string[] = [];
-    const b = item.base;
-    if (b.weapon) {
-      const aps = b.weapon.AttackRateBase;
-      const phys = b.weapon.PhysicalMin !== undefined && b.weapon.PhysicalMax !== undefined
-        ? `Phys ${b.weapon.PhysicalMin}-${b.weapon.PhysicalMax}`
-        : '';
-      out.push([phys, `Crit ${b.weapon.CritChanceBase}%`, `APS ${aps}`].filter(Boolean).join(' · '));
-    }
-    if (b.armour) {
-      const parts: string[] = [];
-      if (b.armour.ArmourBaseMax) parts.push(`Armour ${b.armour.ArmourBaseMin}-${b.armour.ArmourBaseMax}`);
-      if (b.armour.EvasionBaseMax) parts.push(`Evasion ${b.armour.EvasionBaseMin}-${b.armour.EvasionBaseMax}`);
-      if (b.armour.EnergyShieldBaseMax) parts.push(`ES ${b.armour.EnergyShieldBaseMin}-${b.armour.EnergyShieldBaseMax}`);
-      if (b.armour.BlockChance) parts.push(`Block ${b.armour.BlockChance}%`);
-      if (parts.length) out.push(parts.join(' · '));
-    }
-    if (b.flask) {
-      const f = b.flask as Record<string, unknown>;
-      const parts: string[] = [];
-      if (f.life) parts.push(`Recovers ${f.life} Life`);
-      if (f.mana) parts.push(`Recovers ${f.mana} Mana`);
-      if (f.duration) parts.push(`Lasts ${f.duration}s`);
-      if (f.chargesUsed && f.chargesMax) parts.push(`${f.chargesUsed}/${f.chargesMax} Charges`);
-      if (Array.isArray(f.buff) && f.buff.length) parts.push(f.buff.join(', '));
-      if (parts.length) out.push(parts.join(' · '));
-    }
-    const reqs: string[] = [];
-    if (b.req.level) reqs.push(`Lv ${b.req.level}`);
-    if (b.req.str) reqs.push(`${b.req.str} Str`);
-    if (b.req.dex) reqs.push(`${b.req.dex} Dex`);
-    if (b.req.int) reqs.push(`${b.req.int} Int`);
-    if (reqs.length) out.push(`Requires ${reqs.join(', ')}`);
-    return out;
-  };
-
-  const showItemTooltipFor = (el: HTMLElement) => {
-    if (!currentBuild) return;
-    const item = currentBuild.gear.items[Number(el.dataset.hoverItem)];
-    if (!item) return;
-    const baseStats = formatItemBaseLines(item);
-    const mode = el.dataset.itemMode;
-
-    if (mode === 'full') {
-      gemTooltip.innerHTML = `
-        <div class="gt-head">
-          <span class="item-name-${item.rarity}">${esc(item.name)}</span>
-          <span class="gt-kind">${esc(item.slot)}</span>
-        </div>
-        <div class="gt-tags" style="color:var(--muted);">${esc(item.baseName)} · iLvl ${item.itemLevel}${item.sockets ? ` · ${esc(item.sockets)}` : ''}</div>
-        ${baseStats.length ? `<div class="gt-desc" style="margin-bottom:5px;color:var(--muted);">${baseStats.map(esc).join('<br>')}</div>` : ''}
-        ${item.implicits.length ? `<div class="gt-desc" style="margin-bottom:5px;">${item.implicits.map(esc).join('<br>')}</div>` : ''}
-        <div class="gt-desc">${item.explicits.map(esc).join('<br>')}</div>
-      `;
-    } else {
-      const affixLines = [
-        ...item.prefixes.map((p) => `<span class="gt-affix">P</span> <strong>${esc(p.mod.affix)}</strong> (Lv ${p.mod.lvl}, ${Math.round(p.range * 100)}% roll): ${p.resolvedLines.map(esc).join(', ')}`),
-        ...item.suffixes.map((s) => `<span class="gt-affix">S</span> <strong>${esc(s.mod.affix)}</strong> (Lv ${s.mod.lvl}, ${Math.round(s.range * 100)}% roll): ${s.resolvedLines.map(esc).join(', ')}`),
-        ...(item.craftedMod ? [`<span class="gt-affix">C</span> <strong>Bench Craft</strong>: ${esc(item.craftedMod)}`] : []),
-      ];
-      gemTooltip.innerHTML = `
-        <div class="gt-head">
-          <span class="item-name-${item.rarity}">${esc(item.name)}</span>
-          <span class="gt-kind">${esc(item.rarity)} · ${esc(item.slot)}</span>
-        </div>
-        <div class="gt-tags" style="color:var(--muted);">${esc(item.baseName)}</div>
-        ${baseStats.length ? `<div class="gt-desc" style="margin-bottom:6px;">${baseStats.map(esc).join('<br>')}</div>` : ''}
-        ${affixLines.length ? `<div class="gt-desc" style="border-top:1px solid var(--border);padding-top:6px;">${affixLines.join('<br>')}</div>` : ''}
-      `;
-    }
     positionFloatingTip(el);
   };
 
@@ -1569,13 +1421,11 @@ async function main() {
   viewDashEl.addEventListener('mouseover', (e) => {
     const bpTarget = (e.target as HTMLElement).closest<HTMLElement>('[data-hover-bandit], [data-hover-pantheon]');
     if (bpTarget) { showBanditOrPantheonTip(bpTarget); return; }
-    const itemTarget = (e.target as HTMLElement).closest<HTMLElement>('[data-hover-item]');
-    if (itemTarget) { showItemTooltipFor(itemTarget); return; }
-    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-hover-node], [data-hover-keystones]');
+    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-hover-node]');
     if (target) showNodeTooltipFor(target);
   });
   viewDashEl.addEventListener('mouseout', (e) => {
-    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-hover-node], [data-hover-keystones], [data-hover-item], [data-hover-bandit], [data-hover-pantheon]');
+    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-hover-node], [data-hover-bandit], [data-hover-pantheon]');
     if (!target) return;
     const related = e.relatedTarget as Node | null;
     if (!related || !target.contains(related)) gemTooltip.classList.add('hidden');
@@ -1583,9 +1433,7 @@ async function main() {
   viewDashEl.addEventListener('focusin', (e) => {
     const bpTarget = (e.target as HTMLElement).closest<HTMLElement>('[data-hover-bandit], [data-hover-pantheon]');
     if (bpTarget) { showBanditOrPantheonTip(bpTarget); return; }
-    const itemTarget = (e.target as HTMLElement).closest<HTMLElement>('[data-hover-item]');
-    if (itemTarget) { showItemTooltipFor(itemTarget); return; }
-    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-hover-node], [data-hover-keystones]');
+    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-hover-node]');
     if (target) showNodeTooltipFor(target);
   });
   viewDashEl.addEventListener('focusout', () => {
@@ -1613,20 +1461,14 @@ async function main() {
   });
   viewDashEl.addEventListener('click', async (e) => {
     const t = e.target as HTMLElement;
-    const rerollTreeBtn = t.closest<HTMLButtonElement>('[data-reroll-tree]');
-    if (rerollTreeBtn) {
-      e.stopPropagation();
-      await handleRerollTree(rerollTreeBtn);
-      return;
-    }
     if (t.closest('#calcs-close-btn')) {
       setCalcsOpen(false);
       return;
     }
-    const calcsBtn = t.closest('#calcs-popover-btn, [data-open-calcs]');
+    const calcsBtn = t.closest('#calcs-popover-btn');
     if (calcsBtn) {
       e.stopPropagation();
-      setCalcsOpen(calcsBtn.hasAttribute('data-open-calcs') ? true : !calcsPopoverOpen);
+      setCalcsOpen(!calcsPopoverOpen);
       return;
     }
     const presetBtn = t.closest<HTMLElement>('[data-calc-preset]');
@@ -1642,17 +1484,11 @@ async function main() {
       applyBuildToUi(next, { preserveScroll: true });
       return;
     }
-    if (t.closest('#calcs-popover')) return;
-    if (window.getSelection()?.toString()) return;
-    const itemRow = t.closest<HTMLElement>('[data-hover-item]');
-    if (!itemRow || !currentBuild) return;
-    const item = currentBuild.gear.items[Number(itemRow.dataset.hoverItem)];
-    if (item) openWikiInNewTab(getPoeWikiItemUrl(item));
   });
   document.addEventListener('click', (e) => {
     if (!calcsPopoverOpen) return;
     const t = e.target as HTMLElement;
-    if (t.closest('.calcs-popover-anchor') || t.closest('[data-open-calcs]')) return;
+    if (t.closest('.calcs-popover-anchor')) return;
     setCalcsOpen(false);
   });
   document.addEventListener('keydown', (e) => {
@@ -1765,7 +1601,7 @@ async function main() {
       switchView(btn.dataset.view as NavView);
     });
   };
-  bindViewNav(document.getElementById('sidebar-nav'));
+  bindViewNav(document.getElementById('workspace-nav'));
   bindViewNav(document.getElementById('mobile-bottom-nav'));
 
   mobileMenuBtn.addEventListener('click', () => setDrawerOpen(!drawerOpen));
