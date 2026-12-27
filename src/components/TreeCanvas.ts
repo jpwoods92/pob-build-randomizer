@@ -1,5 +1,15 @@
 import type { TreeData, TreeNode } from '../lib/types.ts';
-import type { GeneratedTree } from '../lib/tree.ts';
+
+export interface TreeCanvasBuild {
+  classId: number;
+  ascendClassId: number;
+  nodes: number[];
+  ascendancyNodes: number[];
+  masteryEffects?: Record<number, number>;
+  clusterNodes?: Record<number, TreeNode>;
+  clusterLinks?: [number, number][];
+  attributeChoices?: Record<number, 'str' | 'dex' | 'int'>;
+}
 
 interface TreePalette {
   unallocEdge: string;
@@ -69,7 +79,7 @@ export class TreeCanvas {
   private ctx: CanvasRenderingContext2D;
   private tooltip: HTMLDivElement;
   private treeData: TreeData;
-  private buildTree: GeneratedTree | null = null;
+  private buildTree: TreeCanvasBuild | null = null;
   private allocSet = new Set<number>();
   private isDark = false;
 
@@ -154,7 +164,20 @@ export class TreeCanvas {
     return [...node.adj, ...extra];
   }
 
-  setBuildTree(buildTree: GeneratedTree): void {
+  setTreeData(treeData: TreeData): void {
+    this.treeData = treeData;
+    this.nodeEntries = Object.entries(treeData.nodes).map(([k, v]) => [Number(k), v]);
+    this.renderEntries = this.nodeEntries;
+    this.buildTree = null;
+    this.allocSet.clear();
+    this.clusterAdj.clear();
+    this.hoveredId = null;
+    this.focusedId = null;
+    this.tooltip.classList.add('hidden');
+    this.draw();
+  }
+
+  setBuildTree(buildTree: TreeCanvasBuild): void {
     this.buildTree = buildTree;
     this.focusedId = null;
     this.tooltip.classList.add('hidden');
@@ -418,7 +441,11 @@ export class TreeCanvas {
     if (!n) return;
     const isAlloc = this.allocSet.has(nodeId);
     let statsHtml = '';
-    if (n.t === 'mastery' && this.buildTree?.masteryEffects[nodeId]) {
+    const attrChoice = this.buildTree?.attributeChoices?.[nodeId];
+    if (attrChoice) {
+      const attrLabel = attrChoice === 'str' ? 'Strength' : attrChoice === 'dex' ? 'Dexterity' : 'Intelligence';
+      statsHtml = `<div class="tt-stats"><strong>+5 to ${attrLabel}</strong></div><div class="tt-muted">Selectable attribute node</div>`;
+    } else if (n.t === 'mastery' && this.buildTree?.masteryEffects?.[nodeId]) {
       const effId = this.buildTree.masteryEffects[nodeId];
       const eff = n.me?.find((m) => m.e === effId);
       if (eff) {

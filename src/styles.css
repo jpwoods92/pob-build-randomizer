@@ -158,6 +158,56 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
+.game-switch {
+  flex-shrink: 0;
+}
+
+.game-switch button.active {
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+}
+
+.view-tab[hidden],
+.mobile-nav-btn[hidden],
+.btn[hidden],
+.targets-block[hidden] {
+  display: none;
+}
+
+.badge-poe2 {
+  background: var(--lime-soft);
+  border-color: var(--lime);
+  color: var(--lime-text);
+}
+
+.poe2-attr-dot {
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+}
+
+.poe2-attr-total {
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.poe2-milestone-note {
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.dash-loading {
+  text-align: center;
+  padding: 36px 20px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
 .drawer-close-btn {
   margin-left: auto;
   border: 1px solid var(--border);
@@ -423,6 +473,7 @@ input[type="range"] {
 }
 
 .layout.sidebar-collapsed .brand-text,
+.layout.sidebar-collapsed .game-switch,
 .layout.sidebar-collapsed .sidebar-section > :not(.generator-actions),
 .layout.sidebar-collapsed .reroll-label,
 .layout.sidebar-collapsed .pending-note,
@@ -2445,6 +2496,10 @@ input[type="range"] {
     display: block;
   }
 
+  .layout.sidebar-collapsed .game-switch {
+    display: grid;
+  }
+
   .layout.sidebar-collapsed .sidebar-section {
     align-items: stretch;
   }
@@ -2562,6 +2617,10 @@ input[type="range"] {
     -webkit-backdrop-filter: blur(10px);
     border-top: 1px solid var(--border);
     padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+  }
+
+  .layout.is-poe2 .mobile-bottom-nav {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .mobile-nav-btn {

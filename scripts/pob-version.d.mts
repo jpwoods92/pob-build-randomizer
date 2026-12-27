@@ -17,6 +17,22 @@ export interface LocalDataSnapshot {
   pantheons: number;
 }
 
+export interface ParsedPoe2TreeVersion {
+  version: string;
+  display: string;
+  targetVersion: string;
+}
+
+export interface LocalPoe2DataSnapshot {
+  version: string;
+  display: string;
+  targetVersion: string;
+  nodes: number;
+  classes: number;
+}
+
 export function parseGameVersionsLua(src: string): ParsedTreeVersion;
 export function readLocalDataSnapshot(root: string): LocalDataSnapshot;
 export function getLocalPobCommit(root: string): Promise<string | null>;
+export function parsePoe2GameVersionsLua(src: string): ParsedPoe2TreeVersion;
+export function readLocalPoe2DataSnapshot(root: string): LocalPoe2DataSnapshot;

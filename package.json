@@ -11,6 +11,9 @@
     "fetch-data": "node scripts/fetch-data.mjs",
     "build-data": "node scripts/build-data.mjs",
     "sync-pob": "node scripts/sync-pob.mjs",
+    "fetch-poe2-data": "node scripts/fetch-poe2-data.mjs",
+    "build-poe2-data": "node scripts/build-poe2-data.mjs",
+    "sync-poe2": "node scripts/sync-poe2.mjs",
     "test": "node --experimental-strip-types --no-warnings --test src/__tests__/*.test.ts"
   },
   "devDependencies": {

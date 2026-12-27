@@ -32,6 +32,15 @@ import type {
   TargetStatKey,
 } from './lib/archetype.ts';
 import type { GameData } from './lib/types.ts';
+import type {
+  Poe2BuildOptions,
+  Poe2DamageStyle,
+  Poe2DefenseStyle,
+  Poe2EconomyMode,
+  Poe2GameData,
+  Poe2GeneratedBuild,
+  Poe2LeagueMode,
+} from './lib/poe2/types.ts';
 import { TreeCanvas } from './components/TreeCanvas.ts';
 import {
   buildOptionsSignature,
@@ -44,9 +53,56 @@ import {
 } from './lib/storage.ts';
 
 type ThemePref = 'system' | 'light' | 'dark';
+type GameId = 'poe1' | 'poe2';
 type NavView = 'dashboard' | 'tree' | 'skills' | 'gear' | 'export' | 'saved';
 
 const THEME_STORAGE_KEY = 'pob-randomizer-theme';
+const GAME_STORAGE_KEY = 'pob-randomizer-game';
+
+function getSavedGame(): GameId {
+  try {
+    const v = localStorage.getItem(GAME_STORAGE_KEY);
+    if (v === 'poe1' || v === 'poe2') return v;
+  } catch {
+    // ignore storage errors
+  }
+  return 'poe1';
+}
+
+const POE1_STYLE_OPTIONS: readonly [DamageStyle | 'random', string][] = [
+  ['random', 'Random'],
+  ['attack', 'Attack'],
+  ['spell', 'Spell'],
+  ['minion', 'Minion'],
+  ['totem', 'Totem'],
+  ['trap_mine', 'Trap / Mine'],
+  ['dot', 'DoT'],
+  ['link_support', 'Mercenary / Link'],
+];
+
+const POE1_DEF_OPTIONS: readonly [DefenseStyle | 'random', string][] = [
+  ['random', 'Random'],
+  ['life', 'Life'],
+  ['es', 'ES (CI)'],
+  ['hybrid', 'Hybrid'],
+];
+
+const POE2_STYLE_OPTIONS: readonly [Poe2DamageStyle | 'random', string][] = [
+  ['random', 'Random'],
+  ['attack', 'Attack'],
+  ['spell', 'Spell'],
+  ['minion', 'Minion'],
+  ['totem', 'Totem'],
+  ['dot', 'DoT'],
+];
+
+const POE2_DEF_OPTIONS: readonly [Poe2DefenseStyle | 'random', string][] = [
+  ['random', 'Random'],
+  ['armour', 'Armour'],
+  ['evasion', 'Evasion'],
+  ['es', 'ES'],
+  ['hybrid', 'Hybrid'],
+];
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -91,30 +147,32 @@ interface NavItemDef {
   shortLabel: string;
   icon: keyof typeof ICONS;
   pillId?: 'saved';
+  poe1Only?: boolean;
 }
 
 const NAV_ITEMS: NavItemDef[] = [
   { view: 'dashboard', label: 'Dashboard', shortLabel: 'Home', icon: 'dashboard' },
   { view: 'tree', label: 'Passive Tree', shortLabel: 'Tree', icon: 'tree' },
-  { view: 'skills', label: 'Skill Gems', shortLabel: 'Gems', icon: 'skills' },
-  { view: 'gear', label: 'Gear & Flasks', shortLabel: 'Gear', icon: 'gear' },
+  { view: 'skills', label: 'Skill Gems', shortLabel: 'Gems', icon: 'skills', poe1Only: true },
+  { view: 'gear', label: 'Gear & Flasks', shortLabel: 'Gear', icon: 'gear', poe1Only: true },
   { view: 'export', label: 'PoB Export', shortLabel: 'Export', icon: 'export' },
-  { view: 'saved', label: 'Saved Builds', shortLabel: 'Saved', icon: 'saved', pillId: 'saved' },
+  { view: 'saved', label: 'Saved Builds', shortLabel: 'Saved', icon: 'saved', pillId: 'saved', poe1Only: true },
 ];
 
 function renderNavItems(variant: 'tabs' | 'bottom'): string {
   return NAV_ITEMS.map((item) => {
     const active = item.view === 'dashboard' ? ' active' : '';
+    const poe1Attr = item.poe1Only ? ' data-poe1-only="1"' : '';
     if (variant === 'tabs') {
       return `
-        <button type="button" class="view-tab${active}" data-view="${item.view}">
+        <button type="button" class="view-tab${active}" data-view="${item.view}"${poe1Attr}>
           ${svgIcon(ICONS[item.icon], 'view-tab-icon')}
           <span>${item.label}</span>
           ${item.pillId ? `<span class="tab-count" data-nav-pill="${item.pillId}" hidden></span>` : ''}
         </button>`;
     }
     return `
-      <button type="button" class="mobile-nav-btn${active}" data-view="${item.view}" aria-label="${item.label}" title="${item.label}">
+      <button type="button" class="mobile-nav-btn${active}" data-view="${item.view}"${poe1Attr} aria-label="${item.label}" title="${item.label}">
         <span class="mobile-nav-icon-wrap">
           ${svgIcon(ICONS[item.icon], 'mobile-nav-icon')}
           ${item.pillId ? `<span class="mobile-nav-badge" data-nav-pill="${item.pillId}" hidden></span>` : ''}
@@ -155,10 +213,41 @@ async function main() {
   let isDark = resolveIsDark(themePref, media);
   document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
 
-  const root = document.getElementById('app')!;
-  root.innerHTML = `<div class="loading">Loading Path of Exile tree, gems, bases, mods &amp; uniques...</div>`;
+  let activeGame: GameId = getSavedGame();
+  let poe1Data: GameData | null = null;
+  let poe2Data: Poe2GameData | null = null;
+  let poe2GenMod: typeof import('./lib/poe2/generator.ts') | null = null;
 
-  const data: GameData = await loadGameData();
+  const ensurePoe1Loaded = async (): Promise<GameData> => {
+    if (!poe1Data) {
+      poe1Data = await loadGameData();
+    }
+    return poe1Data;
+  };
+
+  const ensurePoe2Loaded = async (): Promise<{
+    data: Poe2GameData;
+    gen: typeof import('./lib/poe2/generator.ts');
+  }> => {
+    if (!poe2Data || !poe2GenMod) {
+      const [dataMod, genMod] = await Promise.all([
+        import('./lib/poe2/data.ts'),
+        import('./lib/poe2/generator.ts'),
+      ]);
+      poe2Data = await dataMod.loadPoe2Data();
+      poe2GenMod = genMod;
+    }
+    return { data: poe2Data, gen: poe2GenMod };
+  };
+
+  const root = document.getElementById('app')!;
+  root.innerHTML = `<div class="loading">${activeGame === 'poe2' ? 'Loading Path of Exile 2 passive tree...' : 'Loading Path of Exile tree, gems, bases, mods &amp; uniques...'}</div>`;
+
+  if (activeGame === 'poe2') {
+    await ensurePoe2Loaded();
+  } else {
+    await ensurePoe1Loaded();
+  }
 
   const options: BuildOptions = {
     seed: randomSeed(),
@@ -171,21 +260,47 @@ async function main() {
     defenseStyle: 'random',
   };
 
+  const poe2Options: Poe2BuildOptions = {
+    seed: randomSeed(),
+    leagueMode: 'softcore',
+    economy: 'trade',
+    classId: 'random',
+    ascendancyIndex: 'random',
+    level: 92,
+    damageStyle: 'random',
+    defenseStyle: 'random',
+  };
+
   let activeView: NavView = 'dashboard';
   let currentBuild: GeneratedBuild | null = null;
+  let currentPoe2Build: Poe2GeneratedBuild | null = null;
   let treeCanvas: TreeCanvas | null = null;
+  let poe2TreeRerollCount = 0;
+
+  const initialBrandSub = activeGame === 'poe2'
+    ? `PoE 2 (${poe2Data!.tree.display}) Randomizer`
+    : `PoE 1 (${poe1Data!.tree.version.replace('_', '.')}) Randomizer`;
+  const initialMobileSub = activeGame === 'poe2'
+    ? `PoE 2 (${poe2Data!.tree.display})`
+    : `PoE 1 (${poe1Data!.tree.version.replace('_', '.')})`;
+  const initialSeed = activeGame === 'poe2' ? poe2Options.seed : options.seed;
 
   root.innerHTML = `
-    <div class="layout" id="app-layout">
+    <div class="layout${activeGame === 'poe2' ? ' is-poe2' : ''}" id="app-layout">
       <div class="drawer-backdrop" id="drawer-backdrop"></div>
       <aside class="sidebar" id="app-sidebar">
         <div class="brand">
           <div class="brand-mark">PoB</div>
           <div class="brand-text">
             <h1>PoB Forge</h1>
-            <p>PoE 1 (${esc(data.tree.version.replace('_', '.'))}) Randomizer</p>
+            <p id="brand-sub">${esc(initialBrandSub)}</p>
           </div>
           <button type="button" class="drawer-close-btn" id="drawer-close-btn" aria-label="Close build settings" title="Close">${svgIcon(ICONS.close)}</button>
+        </div>
+
+        <div class="segmented game-switch" id="game-switch" role="group" aria-label="Game version">
+          <button type="button" data-game="poe1" class="${activeGame === 'poe1' ? 'active' : ''}">PoE 1</button>
+          <button type="button" data-game="poe2" class="${activeGame === 'poe2' ? 'active' : ''}">PoE 2</button>
         </div>
 
         <div class="sidebar-section">
@@ -212,7 +327,6 @@ async function main() {
               <label for="class-select">Class</label>
               <select id="class-select">
                 <option value="random">Random</option>
-                ${data.tree.classes.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}
               </select>
             </div>
             <div class="knob">
@@ -226,25 +340,11 @@ async function main() {
           <div class="knob-row">
             <div class="knob">
               <label for="style-select">Style</label>
-              <select id="style-select">
-                <option value="random">Random</option>
-                <option value="attack">Attack</option>
-                <option value="spell">Spell</option>
-                <option value="minion">Minion</option>
-                <option value="totem">Totem</option>
-                <option value="trap_mine">Trap / Mine</option>
-                <option value="dot">DoT</option>
-                <option value="link_support">Mercenary / Link</option>
-              </select>
+              <select id="style-select"></select>
             </div>
             <div class="knob">
               <label for="def-select">Defense</label>
-              <select id="def-select">
-                <option value="random">Random</option>
-                <option value="life">Life</option>
-                <option value="es">ES (CI)</option>
-                <option value="hybrid">Hybrid</option>
-              </select>
+              <select id="def-select"></select>
             </div>
           </div>
 
@@ -253,19 +353,21 @@ async function main() {
             <input type="range" id="level-range" min="80" max="100" value="92" />
           </div>
 
-          <div class="knob-targets-head">
-            <span class="section-caption" style="padding:0;">Targets (Optional)</span>
-            <div class="target-head-actions">
-              <button type="button" class="target-clear-btn" id="clear-targets-btn" hidden>Clear</button>
-              <button type="button" class="target-add-btn" id="add-target-btn">+ Add</button>
+          <div class="targets-block" id="targets-block">
+            <div class="knob-targets-head">
+              <span class="section-caption" style="padding:0;">Targets (Optional)</span>
+              <div class="target-head-actions">
+                <button type="button" class="target-clear-btn" id="clear-targets-btn" hidden>Clear</button>
+                <button type="button" class="target-add-btn" id="add-target-btn">+ Add</button>
+              </div>
             </div>
+            <div class="target-picker-row" id="target-picker-row" hidden>
+              <select id="target-stat-picker" aria-label="Choose target stat"></select>
+              <button type="button" class="target-picker-cancel" id="cancel-target-picker-btn" title="Cancel" aria-label="Cancel">${svgIcon(ICONS.close)}</button>
+            </div>
+            <div class="target-rows" id="target-rows"></div>
+            <div class="target-empty-hint" id="target-empty-hint">No targets set — click + Add to steer stats.</div>
           </div>
-          <div class="target-picker-row" id="target-picker-row" hidden>
-            <select id="target-stat-picker" aria-label="Choose target stat"></select>
-            <button type="button" class="target-picker-cancel" id="cancel-target-picker-btn" title="Cancel" aria-label="Cancel">${svgIcon(ICONS.close)}</button>
-          </div>
-          <div class="target-rows" id="target-rows"></div>
-          <div class="target-empty-hint" id="target-empty-hint">No targets set — click + Add to steer stats.</div>
 
           <div class="generator-actions">
             <button type="button" class="generator-reroll-btn" id="reroll-btn" title="Randomize Build">
@@ -288,7 +390,7 @@ async function main() {
             <div class="brand-mark">PoB</div>
             <div class="mobile-brand-text">
               <strong>PoB Forge</strong>
-              <span>PoE 1 (${esc(data.tree.version.replace('_', '.'))})</span>
+              <span id="mobile-brand-sub">${esc(initialMobileSub)}</span>
             </div>
           </div>
           <div class="mobile-header-actions">
@@ -313,7 +415,7 @@ async function main() {
         <header class="topbar">
           <div class="seed-search">
             <span class="seed-icon" title="Seed">${svgIcon(ICONS.hash, 'btn-icon')}</span>
-            <input type="text" id="seed-input" value="${esc(options.seed)}" placeholder="Seed" aria-label="Build seed" />
+            <input type="text" id="seed-input" value="${esc(initialSeed)}" placeholder="Seed" aria-label="Build seed" />
             <button type="button" class="btn btn-sm" id="apply-seed-btn" title="Apply seed" aria-label="Apply seed">${svgIcon(ICONS.arrowRight, 'btn-icon')}<span class="btn-label">Apply</span></button>
           </div>
 
@@ -323,10 +425,10 @@ async function main() {
               <button type="button" data-theme-pref="light" title="Light theme" aria-label="Light theme">${svgIcon(ICONS.sun, 'theme-icon')}</button>
               <button type="button" data-theme-pref="dark" title="Dark theme" aria-label="Dark theme">${svgIcon(ICONS.moon, 'theme-icon')}</button>
             </div>
-            <button type="button" class="btn" id="save-build-btn" title="Save Build" aria-label="Save Build"><span class="btn-icon-slot">${svgIcon(ICONS.bookmark, 'btn-icon')}</span><span class="btn-label">Save Build</span></button>
+            <button type="button" class="btn" id="save-build-btn" data-poe1-only="1" title="Save Build" aria-label="Save Build"><span class="btn-icon-slot">${svgIcon(ICONS.bookmark, 'btn-icon')}</span><span class="btn-label">Save Build</span></button>
             <button type="button" class="btn btn-cta" id="copy-pob-btn" title="Copy PoB Code" aria-label="Copy PoB Code"><span class="btn-icon-slot">${svgIcon(ICONS.copy, 'btn-icon')}</span><span class="btn-label">Copy PoB Code</span><span class="btn-label-short">PoB</span></button>
             <button type="button" class="btn" id="download-xml-btn" title="Download .xml" aria-label="Download .xml"><span class="btn-icon-slot">${svgIcon(ICONS.download, 'btn-icon')}</span><span class="btn-label">Download .xml</span></button>
-            <a class="btn" id="official-tree-link" href="#" target="_blank" rel="noreferrer" title="Official Tree" aria-label="Official Tree"><span class="btn-icon-slot">${svgIcon(ICONS.externalLink, 'btn-icon')}</span><span class="btn-label">Official Tree</span></a>
+            <a class="btn" id="official-tree-link" data-poe1-only="1" href="#" target="_blank" rel="noreferrer" title="Official Tree" aria-label="Official Tree"><span class="btn-icon-slot">${svgIcon(ICONS.externalLink, 'btn-icon')}</span><span class="btn-label">Official Tree</span></a>
           </div>
         </header>
 
@@ -355,11 +457,16 @@ async function main() {
     </div>
   `;
 
-  treeCanvas = new TreeCanvas(document.getElementById('tree-canvas-host')!, data.tree, isDark, () => {
+  const initialTree = activeGame === 'poe2' ? poe2Data!.tree : poe1Data!.tree;
+  treeCanvas = new TreeCanvas(document.getElementById('tree-canvas-host')!, initialTree, isDark, () => {
     document.querySelectorAll('#tree-side [data-node-id].is-focused').forEach((el) => el.classList.remove('is-focused'));
   });
 
   const layoutEl = document.getElementById('app-layout')!;
+  const brandSubEl = document.getElementById('brand-sub')!;
+  const mobileBrandSubEl = document.getElementById('mobile-brand-sub')!;
+  const targetsBlockEl = document.getElementById('targets-block')!;
+  const copyPobBtn = document.getElementById('copy-pob-btn') as HTMLButtonElement;
   const drawerBackdrop = document.getElementById('drawer-backdrop')!;
   const drawerCloseBtn = document.getElementById('drawer-close-btn')!;
   const mobileMenuBtn = document.getElementById('mobile-menu-btn') as HTMLButtonElement;
@@ -449,18 +556,108 @@ async function main() {
     });
     if (view === 'tree') {
       treeCanvas?.resize();
-      if (currentBuild) treeCanvas?.fitToBuild();
+      if (activeGame === 'poe2' ? currentPoe2Build : currentBuild) treeCanvas?.fitToBuild();
+    }
+  }
+
+  function populateGameDropdowns() {
+    if (activeGame === 'poe2') {
+      const classes = poe2Data?.tree.classes ?? [];
+      classSel.innerHTML = `<option value="random">Random</option>` +
+        classes.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+      classSel.value = String(poe2Options.classId);
+      styleSel.innerHTML = POE2_STYLE_OPTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+      styleSel.value = poe2Options.damageStyle;
+      defSel.innerHTML = POE2_DEF_OPTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+      defSel.value = poe2Options.defenseStyle;
+      levelRange.value = String(poe2Options.level);
+      levelVal.textContent = String(poe2Options.level);
+      seedInput.value = poe2Options.seed;
+      document.querySelectorAll('#league-seg button').forEach((b) => {
+        b.classList.toggle('active', (b as HTMLElement).dataset.mode === poe2Options.leagueMode);
+      });
+      document.querySelectorAll('#eco-seg button').forEach((b) => {
+        b.classList.toggle('active', (b as HTMLElement).dataset.eco === poe2Options.economy);
+      });
+    } else {
+      const classes = poe1Data?.tree.classes ?? [];
+      classSel.innerHTML = `<option value="random">Random</option>` +
+        classes.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+      classSel.value = String(options.classId);
+      styleSel.innerHTML = POE1_STYLE_OPTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+      styleSel.value = options.damageStyle;
+      defSel.innerHTML = POE1_DEF_OPTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+      defSel.value = options.defenseStyle;
+      levelRange.value = String(options.level);
+      levelVal.textContent = String(options.level);
+      seedInput.value = options.seed;
+      document.querySelectorAll('#league-seg button').forEach((b) => {
+        b.classList.toggle('active', (b as HTMLElement).dataset.mode === options.leagueMode);
+      });
+      document.querySelectorAll('#eco-seg button').forEach((b) => {
+        b.classList.toggle('active', (b as HTMLElement).dataset.eco === options.economy);
+      });
+    }
+    syncAscDropdown();
+  }
+
+  function syncGameChrome() {
+    const isPoe2 = activeGame === 'poe2';
+    layoutEl.classList.toggle('is-poe2', isPoe2);
+    document.querySelectorAll('#game-switch button[data-game]').forEach((b) => {
+      b.classList.toggle('active', (b as HTMLElement).dataset.game === activeGame);
+    });
+    document.querySelectorAll<HTMLElement>('[data-poe1-only="1"]').forEach((el) => {
+      el.hidden = isPoe2;
+    });
+    targetsBlockEl.hidden = isPoe2;
+
+    if (isPoe2 && poe2Data) {
+      brandSubEl.textContent = `PoE 2 (${poe2Data.tree.display}) Randomizer`;
+      mobileBrandSubEl.textContent = `PoE 2 (${poe2Data.tree.display})`;
+    } else if (!isPoe2 && poe1Data) {
+      const v = poe1Data.tree.version.replace('_', '.');
+      brandSubEl.textContent = `PoE 1 (${v}) Randomizer`;
+      mobileBrandSubEl.textContent = `PoE 1 (${v})`;
+    }
+
+    const copyLabel = isPoe2 ? 'Copy PoB2 Code' : 'Copy PoB Code';
+    const copyShort = isPoe2 ? 'PoB2' : 'PoB';
+    setBtnIconAndLabel(copyPobBtn, ICONS.copy, copyLabel, copyShort);
+    copyPobBtn.title = copyLabel;
+    copyPobBtn.setAttribute('aria-label', copyLabel);
+
+    populateGameDropdowns();
+    updateKnobSummary();
+
+    if (isPoe2 && (activeView === 'skills' || activeView === 'gear' || activeView === 'saved')) {
+      switchView('dashboard');
     }
   }
 
   function syncAscDropdown() {
-    if (options.classId === 'random') {
+    if (activeGame === 'poe2') {
+      if (poe2Options.classId === 'random' || !poe2Data) {
+        ascSel.innerHTML = `<option value="random">Random</option>`;
+        ascSel.disabled = true;
+        poe2Options.ascendancyIndex = 'random';
+        return;
+      }
+      const cls = poe2Data.tree.classes.find((c) => c.id === poe2Options.classId);
+      ascSel.disabled = false;
+      ascSel.innerHTML = `<option value="random">Random</option>` +
+        (cls?.ascendancies.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('') ?? '');
+      if (poe2Options.ascendancyIndex !== 'random') ascSel.value = String(poe2Options.ascendancyIndex);
+      return;
+    }
+
+    if (options.classId === 'random' || !poe1Data) {
       ascSel.innerHTML = `<option value="random">Random</option>`;
       ascSel.disabled = true;
       options.ascendancyIndex = 'random';
       return;
     }
-    const cls = data.tree.classes.find((c) => c.id === options.classId);
+    const cls = poe1Data.tree.classes.find((c) => c.id === options.classId);
     ascSel.disabled = false;
     ascSel.innerHTML = `<option value="random">Random</option>` +
       (cls?.ascendancies.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('') ?? '');
@@ -570,6 +767,20 @@ async function main() {
   }
 
   function hasPendingSidebarChanges(): boolean {
+    if (activeGame === 'poe2') {
+      if (!currentPoe2Build) return false;
+      const o = currentPoe2Build.options;
+      return (
+        poe2Options.seed !== o.seed ||
+        poe2Options.leagueMode !== o.leagueMode ||
+        poe2Options.economy !== o.economy ||
+        poe2Options.classId !== o.classId ||
+        poe2Options.ascendancyIndex !== o.ascendancyIndex ||
+        poe2Options.level !== o.level ||
+        poe2Options.damageStyle !== o.damageStyle ||
+        poe2Options.defenseStyle !== o.defenseStyle
+      );
+    }
     if (!currentBuild) return false;
     return buildOptionsSignature(options) !== buildOptionsSignature(currentBuild.archetype.options);
   }
@@ -680,12 +891,28 @@ async function main() {
   }
 
   async function handleRerollTree(triggerBtn?: HTMLButtonElement | null) {
-    if (!currentBuild) return;
+    if (activeGame === 'poe2') {
+      if (!currentPoe2Build || !poe2Data || !poe2GenMod) return;
+      poe2TreeRerollCount += 1;
+      if (triggerBtn) triggerBtn.disabled = true;
+      try {
+        const next = await poe2GenMod.rerollPoe2Tree(
+          poe2Data,
+          currentPoe2Build,
+          `${currentPoe2Build.options.seed}|poe2-tree|reroll-${poe2TreeRerollCount}`,
+        );
+        applyPoe2BuildToUi(next, { preserveScroll: true });
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
+      return;
+    }
+    if (!currentBuild || !poe1Data) return;
     treeRerollCount += 1;
     if (triggerBtn) triggerBtn.disabled = true;
     try {
       const next = await rerollBuildTree(
-        data,
+        poe1Data,
         currentBuild,
         `${currentBuild.archetype.options.seed}|tree|reroll-${treeRerollCount}`,
         calcConfig,
@@ -696,7 +923,35 @@ async function main() {
     }
   }
 
+  function applyPoe2BuildToUi(
+    build: Poe2GeneratedBuild,
+    opts?: { preserveScroll?: boolean },
+  ) {
+    const ws = opts?.preserveScroll ? document.querySelector<HTMLElement>('.workspace') : null;
+    const prevScroll = ws?.scrollTop ?? 0;
+    currentPoe2Build = build;
+    updateKnobSummary();
+    renderPoe2Dashboard(build);
+    renderPoe2TreeSide(build);
+    renderPoe2Export(build);
+    treeCanvas?.setBuildTree(build.tree);
+    if (ws) ws.scrollTop = prevScroll;
+  }
+
+  async function regeneratePoe2() {
+    const { data: p2Data, gen } = await ensurePoe2Loaded();
+    seedInput.value = poe2Options.seed;
+    poe2TreeRerollCount = 0;
+    const build = await gen.generatePoe2Build(p2Data, { ...poe2Options });
+    applyPoe2BuildToUi(build);
+  }
+
   async function regenerate() {
+    if (activeGame === 'poe2') {
+      await regeneratePoe2();
+      return;
+    }
+    const p1Data = await ensurePoe1Loaded();
     seedInput.value = options.seed;
     itemRerollCounts.clear();
     supportRerollCounts.clear();
@@ -705,11 +960,55 @@ async function main() {
       ...options,
       targets: options.targets ? { ...options.targets } : undefined,
     };
-    let build = await generateBuild(data, snapshot);
+    let build = await generateBuild(p1Data, snapshot);
     if (!sameCalcConfig(calcConfig, DEFAULT_CALC_CONFIG)) {
-      build = await recomputeBuildWithCalcConfig(data, build, calcConfig);
+      build = await recomputeBuildWithCalcConfig(p1Data, build, calcConfig);
     }
     applyBuildToUi(build, { syncSaved: true });
+  }
+
+  async function switchGame(nextGame: GameId) {
+    if (nextGame === activeGame) return;
+    activeGame = nextGame;
+    try {
+      localStorage.setItem(GAME_STORAGE_KEY, nextGame);
+    } catch {
+      // ignore storage errors
+    }
+    setCalcsOpen(false);
+    gemTooltip.classList.add('hidden');
+    layoutEl.classList.toggle('is-poe2', nextGame === 'poe2');
+    document.querySelectorAll('#game-switch button[data-game]').forEach((b) => {
+      b.classList.toggle('active', (b as HTMLElement).dataset.game === nextGame);
+    });
+
+    if (nextGame === 'poe2') {
+      if (!poe2Data || !poe2GenMod) {
+        document.getElementById('view-dashboard')!.innerHTML =
+          '<div class="bento-card dash-loading">Loading Path of Exile 2 passive tree...</div>';
+        await ensurePoe2Loaded();
+      }
+      syncGameChrome();
+      treeCanvas?.setTreeData(poe2Data!.tree);
+      if (currentPoe2Build) {
+        applyPoe2BuildToUi(currentPoe2Build);
+      } else {
+        await regeneratePoe2();
+      }
+    } else {
+      if (!poe1Data) {
+        document.getElementById('view-dashboard')!.innerHTML =
+          '<div class="bento-card dash-loading">Loading Path of Exile 1 data...</div>';
+        await ensurePoe1Loaded();
+      }
+      syncGameChrome();
+      treeCanvas?.setTreeData(poe1Data!.tree);
+      if (currentBuild) {
+        applyBuildToUi(currentBuild, { syncSaved: true });
+      } else {
+        await regenerate();
+      }
+    }
   }
 
   function meterHtml(label: string, valText: string, pct: number, color: string): string {
@@ -727,7 +1026,191 @@ async function main() {
     `;
   }
 
+  function renderPoe2Dashboard(b: Poe2GeneratedBuild) {
+    if (!poe2Data) return;
+    const { nodes } = poe2Data.tree;
+    const t = b.tree;
+    const ascNotableNodes = t.ascendancyNodes
+      .map((id) => ({ id, node: nodes[String(id)] }))
+      .filter((x) => x.node && x.node.t === 'notable');
+    const keystoneNodes = t.nodes
+      .map((id) => ({ id, node: nodes[String(id)] }))
+      .filter((x) => x.node && x.node.t === 'keystone');
+    const notableNodes = t.nodes
+      .map((id) => ({ id, node: nodes[String(id)] }))
+      .filter((x) => x.node && x.node.t === 'notable' && !x.node.a);
+    const totalAttrNodes = t.strNodes.length + t.dexNodes.length + t.intNodes.length;
+
+    document.getElementById('view-dashboard')!.innerHTML = `
+      <div class="bento-card dash-hero">
+        <div class="card-head">
+          <div>
+            <h2 class="hero-title">${esc(b.title)}</h2>
+            <p class="card-sub">Level ${b.options.level} ${esc(b.classData.name)} · ${esc(b.ascendancy.name)}</p>
+            <div class="badges">
+              <span class="badge badge-poe2">PoE 2 · ${esc(poe2Data.tree.display)}</span>
+              <span class="badge ${b.options.leagueMode === 'hardcore' ? 'badge-hc' : 'badge-sc'}">${esc(b.options.leagueMode)}</span>
+              <span class="badge ${b.options.economy === 'ssf' ? 'badge-ssf' : 'badge-trade'}">${esc(b.options.economy)}</span>
+              <span class="badge">${esc(b.damageStyle)}</span>
+              <span class="badge">${esc(b.defenseStyle)}</span>
+            </div>
+          </div>
+          <div class="hero-head-actions">
+            <button type="button" class="btn btn-sm" id="poe2-reroll-tree-btn" title="Reroll passive tree">${svgIcon(ICONS.reroll, 'btn-icon')}<span>Reroll Tree</span></button>
+          </div>
+        </div>
+
+        <div class="hero-summary">
+          <div class="dash-col">
+            <div class="dash-col-head">
+              <span class="dash-col-label">Passive Budget</span>
+              <span class="dash-col-meta">Lv ${b.options.level}</span>
+            </div>
+            <div class="dash-dps-val">${t.pointsUsed} / ${t.pointsBudget} pts</div>
+            <div class="dash-dps-inline">
+              <div><span>Ascendancy</span> <strong>${t.ascPointsUsed} / ${poe2Data.tree.points.ascendancyPoints}</strong></div>
+              <div><span>Notables</span> <strong>${notableNodes.length}</strong></div>
+              <div><span>Jewel Sockets</span> <strong>${t.jewelSockets.length}</strong></div>
+              <div><span>Attr Nodes</span> <strong>${totalAttrNodes}</strong></div>
+            </div>
+          </div>
+
+          <div class="dash-col">
+            <div class="dash-col-head">
+              <span class="dash-col-label">Ascendancy${keystoneNodes.length ? ' &amp; Keystones' : ''}</span>
+            </div>
+            <div class="dash-node-list">
+              ${ascNotableNodes.length
+                ? ascNotableNodes.map(({ id, node }) => `<span class="dash-node-item is-asc" tabindex="0" data-hover-node="${id}">${esc(node.n)}</span>`).join('')
+                : '<span class="tt-muted">Ascendancy tree pending upstream coordinates</span>'}
+              ${keystoneNodes.map(({ id, node }) => `<span class="dash-node-item is-ks" tabindex="0" data-hover-node="${id}">${esc(node.n)}</span>`).join('')}
+            </div>
+          </div>
+
+          <div class="dash-col">
+            <div class="dash-col-head">
+              <span class="dash-col-label">Attributes (Base + Tree)</span>
+            </div>
+            <div class="dash-bp-list">
+              <div class="dash-bp-row">
+                <span class="dash-bp-label"><i class="gem-dot gem-c1 poe2-attr-dot"></i>Strength</span>
+                <span class="poe2-attr-total"><strong>${t.attributes.str}</strong> <span class="tt-muted">(${t.strNodes.length} nodes)</span></span>
+              </div>
+              <div class="dash-bp-row">
+                <span class="dash-bp-label"><i class="gem-dot gem-c2 poe2-attr-dot"></i>Dexterity</span>
+                <span class="poe2-attr-total"><strong>${t.attributes.dex}</strong> <span class="tt-muted">(${t.dexNodes.length} nodes)</span></span>
+              </div>
+              <div class="dash-bp-row">
+                <span class="dash-bp-label"><i class="gem-dot gem-c3 poe2-attr-dot"></i>Intelligence</span>
+                <span class="poe2-attr-total"><strong>${t.attributes.int}</strong> <span class="tt-muted">(${t.intNodes.length} nodes)</span></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bento-card dash-stats">
+        <div class="dash-section-head">
+          <h3>Allocated Notables (${notableNodes.length})</h3>
+          <button type="button" class="btn btn-sm" id="poe2-open-tree-btn"><span>Inspect Tree</span>${svgIcon(ICONS.arrowRight, 'btn-icon')}</button>
+        </div>
+        <div class="dash-node-list">
+          ${notableNodes.map(({ id, node }) => `<span class="dash-node-item is-ks" tabindex="0" data-hover-node="${id}">${esc(node.n)}</span>`).join('') || '<span class="tt-muted">None</span>'}
+        </div>
+        <p class="poe2-milestone-note">Skills, Spirit, Gear &amp; Stats are coming in Milestones 2–3; this PoB2 code exports your full class, ascendancy, passive tree, and attribute node choices.</p>
+      </div>
+    `;
+
+    document.getElementById('poe2-reroll-tree-btn')?.addEventListener('click', (e) => {
+      void handleRerollTree(e.currentTarget as HTMLButtonElement);
+    });
+    document.getElementById('poe2-open-tree-btn')?.addEventListener('click', () => {
+      switchView('tree');
+    });
+  }
+
+  function renderPoe2TreeSide(b: Poe2GeneratedBuild) {
+    if (!poe2Data) return;
+    const { nodes } = poe2Data.tree;
+    const t = b.tree;
+    const ascNodes = t.ascendancyNodes
+      .map((id) => ({ id, node: nodes[String(id)] }))
+      .filter((x) => x.node && x.node.t === 'notable');
+    const keystones = t.nodes
+      .map((id) => ({ id, node: nodes[String(id)] }))
+      .filter((x) => x.node && x.node.t === 'keystone');
+    const notables = t.nodes
+      .map((id) => ({ id, node: nodes[String(id)] }))
+      .filter((x) => x.node && x.node.t === 'notable' && !x.node.a);
+
+    const sideEl = document.getElementById('tree-side')!;
+    sideEl.innerHTML = `
+      <div class="tree-side-head">
+        <div>
+          <div class="tree-side-title">PoE 2 Passive Tree</div>
+          <div class="card-sub">${t.pointsUsed}/${t.pointsBudget} pts · ${t.ascPointsUsed}/${poe2Data.tree.points.ascendancyPoints} asc · ${t.jewelSockets.length} sockets</div>
+        </div>
+        <button type="button" class="btn btn-sm tree-reroll-btn" data-reroll-tree title="Reroll passive tree" aria-label="Reroll passive tree">${svgIcon(ICONS.reroll, 'btn-icon')}<span>Reroll Tree</span></button>
+      </div>
+      <div>
+        <h3>Ascendancy (${esc(b.ascendancy.name)})</h3>
+        <div class="pill-list">
+          ${ascNodes.length
+            ? ascNodes.map(({ id, node }) => `<button type="button" class="pill pill-btn pill-accent" data-node-id="${id}">${esc(node.n)}</button>`).join('')
+            : '<span class="tt-muted">None</span>'}
+        </div>
+      </div>
+      <div>
+        <h3>Attribute Nodes (${t.strNodes.length + t.dexNodes.length + t.intNodes.length})</h3>
+        <div class="pill-list">
+          <span class="pill"><i class="gem-dot gem-c1 poe2-attr-dot"></i>${t.strNodes.length} Str</span>
+          <span class="pill"><i class="gem-dot gem-c2 poe2-attr-dot"></i>${t.dexNodes.length} Dex</span>
+          <span class="pill"><i class="gem-dot gem-c3 poe2-attr-dot"></i>${t.intNodes.length} Int</span>
+        </div>
+      </div>
+      <div>
+        <h3>Keystones (${keystones.length})</h3>
+        <div class="pill-list">
+          ${keystones.length ? keystones.map(({ id, node }) => `<button type="button" class="pill pill-btn pill-accent" data-node-id="${id}">${esc(node.n)}</button>`).join('') : '<span class="tt-muted">None</span>'}
+        </div>
+      </div>
+      <div>
+        <h3>Notable Passives (${notables.length})</h3>
+        <div class="pill-list">
+          ${notables.map(({ id, node }) => `<button type="button" class="pill pill-btn" data-node-id="${id}">${esc(node.n)}</button>`).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPoe2Export(b: Poe2GeneratedBuild) {
+    document.getElementById('view-export')!.innerHTML = `
+      <div class="bento-card" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="card-head" style="margin-bottom:0;">
+          <div>
+            <h2>Path of Building 2 Import Code</h2>
+            <p class="card-sub">In Path of Building (PoE2): Import/Export Build → Import from Code</p>
+          </div>
+          <button type="button" class="btn btn-cta" id="copy-code-tab-btn" title="Copy PoB2 Code" aria-label="Copy PoB2 Code"><span class="btn-icon-slot">${svgIcon(ICONS.copy, 'btn-icon')}</span><span class="btn-label">Copy Code</span></button>
+        </div>
+        <textarea class="code-box" readonly id="pob-code-area">${esc(b.pobCode)}</textarea>
+        <div class="card-head" style="margin:6px 0 0;">
+          <h3>Raw PoB2 XML Preview</h3>
+        </div>
+        <textarea class="code-box" style="min-height:280px;" readonly>${esc(b.xml)}</textarea>
+      </div>
+    `;
+    document.getElementById('copy-code-tab-btn')!.addEventListener('click', async (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      await navigator.clipboard.writeText(b.pobCode);
+      setBtnIconAndLabel(btn, ICONS.check, 'Copied!');
+      setTimeout(() => { setBtnIconAndLabel(btn, ICONS.copy, 'Copy Code'); }, 1500);
+    });
+  }
+
   function renderDashboard(b: GeneratedBuild) {
+    if (!poe1Data) return;
+    const data = poe1Data;
     const a = b.archetype;
     const r = b.gear.resists;
     const at = b.gear.attributes;
@@ -1008,6 +1491,8 @@ async function main() {
   }
 
   function renderTreeSide(b: GeneratedBuild) {
+    if (!poe1Data) return;
+    const data = poe1Data;
     const s = b.tree.summary;
     const ascNodes = b.tree.ascendancyNodes
       .map((id) => ({ id, node: data.tree.nodes[id] }))
@@ -1372,7 +1857,25 @@ async function main() {
 
   const showNodeTooltipFor = (el: HTMLElement) => {
     const nodeId = Number(el.dataset.hoverNode);
-    const n = currentBuild?.tree.clusterNodes?.[nodeId] ?? data.tree.nodes[nodeId];
+    if (activeGame === 'poe2') {
+      const n = poe2Data?.tree.nodes[String(nodeId)];
+      if (!n) return;
+      const choice = currentPoe2Build?.tree.attributeChoices[nodeId];
+      const kind = n.a ? `${n.a} Ascendancy` : n.t === 'keystone' ? 'Keystone' : n.t === 'jewel' ? 'Jewel Socket' : 'Notable';
+      const body = choice
+        ? `+5 to ${choice === 'str' ? 'Strength' : choice === 'dex' ? 'Dexterity' : 'Intelligence'}`
+        : (n.s?.map(esc).join('<br>') ?? '');
+      gemTooltip.innerHTML = `
+        <div class="gt-head">
+          <span>${esc(n.n)}</span>
+          <span class="gt-kind">${esc(kind)}</span>
+        </div>
+        ${body ? `<div class="gt-desc">${body}</div>` : ''}
+      `;
+      positionFloatingTip(el);
+      return;
+    }
+    const n = currentBuild?.tree.clusterNodes?.[nodeId] ?? poe1Data?.tree.nodes[nodeId];
     if (!n) return;
     const kind = n.a ? `${n.a} Ascendancy` : n.t === 'keystone' ? 'Keystone' : 'Notable';
     gemTooltip.innerHTML = `
@@ -1403,9 +1906,9 @@ async function main() {
       return;
     }
     const gid = el.dataset.hoverPantheon;
-    if (gid) {
-      const maj = data.pantheons.major.find((p) => p.id === gid);
-      const min = data.pantheons.minor.find((p) => p.id === gid);
+    if (gid && poe1Data) {
+      const maj = poe1Data.pantheons.major.find((p) => p.id === gid);
+      const min = poe1Data.pantheons.minor.find((p) => p.id === gid);
       const god = maj ?? min;
       if (!god) return;
       const kind = maj ? 'Major God' : 'Minor God';
@@ -1450,13 +1953,14 @@ async function main() {
     }
   };
   viewDashEl.addEventListener('change', async (e) => {
+    if (activeGame !== 'poe1' || !poe1Data) return;
     const cb = (e.target as HTMLElement).closest<HTMLInputElement>('input[data-calc-key]');
     if (!cb || !currentBuild) return;
     const key = cb.dataset.calcKey as keyof CalcConfig;
     if (!(key in DEFAULT_CALC_CONFIG)) return;
     calcConfig = { ...calcConfig, [key]: cb.checked };
     calcsPopoverOpen = true;
-    const next = await recomputeBuildWithCalcConfig(data, currentBuild, calcConfig);
+    const next = await recomputeBuildWithCalcConfig(poe1Data, currentBuild, calcConfig);
     applyBuildToUi(next, { preserveScroll: true });
   });
   viewDashEl.addEventListener('click', async (e) => {
@@ -1472,7 +1976,7 @@ async function main() {
       return;
     }
     const presetBtn = t.closest<HTMLElement>('[data-calc-preset]');
-    if (presetBtn && currentBuild) {
+    if (presetBtn && currentBuild && poe1Data) {
       const preset = presetBtn.dataset.calcPreset;
       calcConfig = preset === 'unbuffed'
         ? { ...UNBUFFED_CALC_CONFIG }
@@ -1480,7 +1984,7 @@ async function main() {
           ? { ...FULL_BURST_CALC_CONFIG }
           : { ...DEFAULT_CALC_CONFIG };
       calcsPopoverOpen = true;
-      const next = await recomputeBuildWithCalcConfig(data, currentBuild, calcConfig);
+      const next = await recomputeBuildWithCalcConfig(poe1Data, currentBuild, calcConfig);
       applyBuildToUi(next, { preserveScroll: true });
       return;
     }
@@ -1558,8 +2062,9 @@ async function main() {
       supportRerollCounts.set(key, nextCount);
       btn.disabled = true;
       try {
+        if (!poe1Data) return;
         const next = await rerollBuildSupportGem(
-          data,
+          poe1Data,
           currentBuild,
           gIdx,
           gemIdx,
@@ -1622,8 +2127,8 @@ async function main() {
   });
 
   function saveCurrentBuild() {
-    if (!currentBuild) return;
-    const res = saveBuildToStorage(currentBuild, data.tree.version);
+    if (activeGame !== 'poe1' || !currentBuild || !poe1Data) return;
+    const res = saveBuildToStorage(currentBuild, poe1Data.tree.version);
     savedBuilds = res.entries;
     updateSavedUiState();
     renderSavedBuilds();
@@ -1656,12 +2161,13 @@ async function main() {
     const action = actionBtn.dataset.savedAction;
     const id = actionBtn.dataset.id ?? '';
     if (action === 'load') {
+      if (!poe1Data) return;
       const found = savedBuilds.find((entry) => entry.id === id);
       if (!found) return;
       syncControlsFromOptions(found.options);
       seedInput.value = found.options.seed;
       restoreRerollCounters(found.rerolls ?? []);
-      const reloaded = await replayBuildRerolls(data, found.options, found.rerolls, calcConfig);
+      const reloaded = await replayBuildRerolls(poe1Data, found.options, found.rerolls, calcConfig);
       applyBuildToUi(reloaded, { syncSaved: true });
       switchView('dashboard');
     } else if (action === 'delete') {
@@ -1700,27 +2206,34 @@ async function main() {
   });
 
   let copyPobTimer: number | null = null;
-  document.getElementById('copy-pob-btn')!.addEventListener('click', async (e) => {
-    if (!currentBuild) return;
+  copyPobBtn.addEventListener('click', async (e) => {
+    const code = activeGame === 'poe2' ? currentPoe2Build?.pobCode : currentBuild?.pobCode;
+    if (!code) return;
     const btn = e.currentTarget as HTMLButtonElement;
-    await navigator.clipboard.writeText(currentBuild.pobCode);
+    await navigator.clipboard.writeText(code);
     if (copyPobTimer !== null) window.clearTimeout(copyPobTimer);
     setBtnIconAndLabel(btn, ICONS.check, 'Copied!', 'Copied');
     btn.classList.add('is-copied');
     copyPobTimer = window.setTimeout(() => {
       copyPobTimer = null;
-      setBtnIconAndLabel(btn, ICONS.copy, 'Copy PoB Code', 'PoB');
+      const label = activeGame === 'poe2' ? 'Copy PoB2 Code' : 'Copy PoB Code';
+      const short = activeGame === 'poe2' ? 'PoB2' : 'PoB';
+      setBtnIconAndLabel(btn, ICONS.copy, label, short);
       btn.classList.remove('is-copied');
     }, 1500);
   });
 
   document.getElementById('download-xml-btn')!.addEventListener('click', () => {
-    if (!currentBuild) return;
-    const blob = new Blob([currentBuild.xml], { type: 'application/xml' });
+    const xml = activeGame === 'poe2' ? currentPoe2Build?.xml : currentBuild?.xml;
+    if (!xml) return;
+    const filename = activeGame === 'poe2' && currentPoe2Build
+      ? `poe2-${currentPoe2Build.ascendancy.name.toLowerCase().replace(/\s+/g, '-')}-${currentPoe2Build.options.seed}.xml`
+      : `${currentBuild!.archetype.ascendancy.name.toLowerCase()}-${currentBuild!.archetype.options.seed}.xml`;
+    const blob = new Blob([xml], { type: 'application/xml' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${currentBuild.archetype.ascendancy.name.toLowerCase()}-${currentBuild.archetype.options.seed}.xml`;
+    link.download = filename;
     link.click();
     URL.revokeObjectURL(url);
   });
@@ -1728,7 +2241,7 @@ async function main() {
   document.getElementById('view-gear')!.addEventListener('click', async (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-reroll-item]');
     if (btn) {
-      if (!currentBuild) return;
+      if (!currentBuild || !poe1Data) return;
       const itemId = Number(btn.dataset.rerollItem);
       if (!Number.isFinite(itemId)) return;
       const nextCount = (itemRerollCounts.get(itemId) ?? 0) + 1;
@@ -1736,7 +2249,7 @@ async function main() {
       btn.disabled = true;
       try {
         const next = await rerollBuildItem(
-          data,
+          poe1Data,
           currentBuild,
           itemId,
           `${currentBuild.archetype.options.seed}|item-${itemId}|reroll-${nextCount}`,
@@ -1755,10 +2268,21 @@ async function main() {
     if (item) openWikiInNewTab(getPoeWikiItemUrl(item));
   });
 
+  document.getElementById('game-switch')!.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-game]');
+    if (!btn) return;
+    const nextGame = btn.dataset.game as GameId;
+    if (nextGame === 'poe1' || nextGame === 'poe2') {
+      void switchGame(nextGame);
+    }
+  });
+
   document.getElementById('league-seg')!.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('button');
     if (!btn) return;
-    options.leagueMode = btn.dataset.mode as LeagueMode;
+    const mode = btn.dataset.mode as LeagueMode;
+    if (activeGame === 'poe2') poe2Options.leagueMode = mode as Poe2LeagueMode;
+    else options.leagueMode = mode;
     document.querySelectorAll('#league-seg button').forEach((b) => b.classList.toggle('active', b === btn));
     updateKnobSummary();
   });
@@ -1766,36 +2290,49 @@ async function main() {
   document.getElementById('eco-seg')!.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('button');
     if (!btn) return;
-    options.economy = btn.dataset.eco as EconomyMode;
+    const eco = btn.dataset.eco as EconomyMode;
+    if (activeGame === 'poe2') poe2Options.economy = eco as Poe2EconomyMode;
+    else options.economy = eco;
     document.querySelectorAll('#eco-seg button').forEach((b) => b.classList.toggle('active', b === btn));
     updateKnobSummary();
   });
 
   classSel.addEventListener('change', () => {
-    options.classId = classSel.value === 'random' ? 'random' : Number(classSel.value);
-    options.ascendancyIndex = 'random';
+    const nextClass = classSel.value === 'random' ? 'random' : Number(classSel.value);
+    if (activeGame === 'poe2') {
+      poe2Options.classId = nextClass;
+      poe2Options.ascendancyIndex = 'random';
+    } else {
+      options.classId = nextClass;
+      options.ascendancyIndex = 'random';
+    }
     syncAscDropdown();
     updateKnobSummary();
   });
 
   ascSel.addEventListener('change', () => {
-    options.ascendancyIndex = ascSel.value === 'random' ? 'random' : Number(ascSel.value);
+    const nextAsc = ascSel.value === 'random' ? 'random' : Number(ascSel.value);
+    if (activeGame === 'poe2') poe2Options.ascendancyIndex = nextAsc;
+    else options.ascendancyIndex = nextAsc;
     updateKnobSummary();
   });
 
   styleSel.addEventListener('change', () => {
-    options.damageStyle = styleSel.value as DamageStyle | 'random';
+    if (activeGame === 'poe2') poe2Options.damageStyle = styleSel.value as Poe2DamageStyle | 'random';
+    else options.damageStyle = styleSel.value as DamageStyle | 'random';
     updateKnobSummary();
   });
 
   defSel.addEventListener('change', () => {
-    options.defenseStyle = defSel.value as DefenseStyle | 'random';
+    if (activeGame === 'poe2') poe2Options.defenseStyle = defSel.value as Poe2DefenseStyle | 'random';
+    else options.defenseStyle = defSel.value as DefenseStyle | 'random';
     updateKnobSummary();
   });
 
   levelRange.addEventListener('input', () => {
     levelVal.textContent = levelRange.value;
-    options.level = Number(levelRange.value);
+    if (activeGame === 'poe2') poe2Options.level = Number(levelRange.value);
+    else options.level = Number(levelRange.value);
     updateKnobSummary();
   });
 
@@ -1843,30 +2380,40 @@ async function main() {
     updateKnobSummary();
   });
 
-  document.getElementById('apply-seed-btn')!.addEventListener('click', () => {
-    commitAllTargetInputs();
-    options.seed = seedInput.value.trim() || randomSeed();
-    void regenerate();
-  });
-
-  seedInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+  const applySeed = () => {
+    if (activeGame === 'poe2') {
+      poe2Options.seed = seedInput.value.trim() || randomSeed();
+      void regeneratePoe2();
+    } else {
       commitAllTargetInputs();
       options.seed = seedInput.value.trim() || randomSeed();
       void regenerate();
     }
+  };
+
+  document.getElementById('apply-seed-btn')!.addEventListener('click', applySeed);
+
+  seedInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') applySeed();
   });
 
   const triggerReroll = () => {
-    commitAllTargetInputs();
-    options.seed = randomSeed();
-    setDrawerOpen(false);
-    void regenerate();
+    if (activeGame === 'poe2') {
+      poe2Options.seed = randomSeed();
+      setDrawerOpen(false);
+      void regeneratePoe2();
+    } else {
+      commitAllTargetInputs();
+      options.seed = randomSeed();
+      setDrawerOpen(false);
+      void regenerate();
+    }
   };
   document.getElementById('reroll-btn')!.addEventListener('click', triggerReroll);
   mobileRerollBtn.addEventListener('click', triggerReroll);
 
   syncTargetControls();
+  syncGameChrome();
   await regenerate();
 }
 

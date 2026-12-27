@@ -74,3 +74,58 @@ export async function getLocalPobCommit(root) {
     return null;
   }
 }
+
+/**
+ * Parses Path of Building PoE2's `src/GameVersions.lua` to determine the latest
+ * tree version (e.g. `1_0`), display label (`1.0`), and live target version (`0_1`).
+ */
+export function parsePoe2GameVersionsLua(src) {
+  const listMatch = src.match(/treeVersionList\s*=\s*\{([^}]*)\}/s);
+  const versionList = listMatch ? [...listMatch[1].matchAll(/"(\d+_\d+)"/g)].map((m) => m[1]) : [];
+
+  const literalLatestMatch = src.match(/latestTreeVersion\s*=\s*"(\d+_\d+)"/);
+  const refsLastListEntry = /latestTreeVersion\s*=\s*treeVersionList\[#treeVersionList\]/.test(src);
+
+  let version = null;
+  if (refsLastListEntry && versionList.length > 0) {
+    version = versionList.at(-1);
+  } else if (literalLatestMatch) {
+    version = literalLatestMatch[1];
+  } else if (versionList.length > 0) {
+    version = versionList.at(-1);
+  } else {
+    const tableKeys = [...src.matchAll(/\["(\d+_\d+)"\]\s*=\s*\{/g)].map((m) => m[1]);
+    version = tableKeys.at(-1) ?? '1_0';
+  }
+
+  const targetMatch = src.match(/liveTargetVersion\s*=\s*"([^"]+)"/);
+  const targetVersion = targetMatch?.[1] ?? '0_1';
+
+  return {
+    version,
+    display: version.replace(/_/g, '.'),
+    targetVersion,
+  };
+}
+
+export function readLocalPoe2DataSnapshot(root) {
+  const treePath = join(root, 'src/data/poe2/tree.json');
+  if (!existsSync(treePath)) {
+    return {
+      version: 'unknown',
+      display: 'unknown',
+      targetVersion: 'unknown',
+      nodes: 0,
+      classes: 0,
+    };
+  }
+  const tree = JSON.parse(readFileSync(treePath, 'utf8'));
+  const version = tree?.version ?? 'unknown';
+  return {
+    version,
+    display: tree?.display ?? (version === 'unknown' ? 'unknown' : version.replace(/_/g, '.')),
+    targetVersion: tree?.targetVersion ?? 'unknown',
+    nodes: tree?.nodes ? Object.keys(tree.nodes).length : 0,
+    classes: Array.isArray(tree?.classes) ? tree.classes.length : 0,
+  };
+}

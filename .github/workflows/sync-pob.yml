@@ -24,6 +24,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run sync-pob
+      - run: npm run sync-poe2
       - name: Commit & trigger Pages deploy if data changed
         env:
           GH_TOKEN: ${{ github.token }}
@@ -33,9 +34,10 @@ jobs:
             exit 0
           fi
           VERSION=$(node -e "console.log(require('./src/data/tree.json').display || require('./src/data/tree.json').version.replace(/_/g, '.'))")
+          POE2_VERSION=$(node -e "try{const t=require('./src/data/poe2/tree.json');console.log(t.display||t.version.replace(/_/g,'.'))}catch{console.log('n/a')}")
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add src/data/
-          git commit -m "chore(data): sync Path of Building data ($VERSION)"
+          git commit -m "chore(data): sync Path of Building data (PoE1 $VERSION, PoE2 $POE2_VERSION)"
           git push origin main
           gh workflow run deploy.yml --ref main
