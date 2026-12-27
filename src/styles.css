@@ -191,15 +191,6 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.poe2-milestone-note {
-  margin: 14px 0 0;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-  font-size: 0.78rem;
-  color: var(--muted);
-  line-height: 1.45;
-}
-
 .poe2-spirit-strip {
   display: flex;
   align-items: center;
@@ -2647,10 +2638,6 @@ input[type="range"] {
     -webkit-backdrop-filter: blur(10px);
     border-top: 1px solid var(--border);
     padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
-  }
-
-  .layout.is-poe2 .mobile-bottom-nav {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 
   .mobile-nav-btn {

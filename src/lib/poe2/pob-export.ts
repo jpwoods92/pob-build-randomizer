@@ -1,7 +1,37 @@
 import { encodePobCode } from '../pob-export.ts';
-import type { Poe2GeneratedBuild, Poe2TreeData } from './types.ts';
+import type { Poe2CalcConfig, Poe2GeneratedBuild, Poe2GeneratedTree, Poe2TreeData } from './types.ts';
 
 export { encodePobCode };
+
+function bytesToUrlBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+/**
+ * Encodes a PoE 2 passive tree in PoB2's v6 URL format (matching PassiveSpecClass:EncodeURL).
+ */
+export function encodePoe2TreeUrl(tree: Poe2GeneratedTree): string {
+  const validNodes = [...tree.nodes]
+    .filter((id) => id >= 0 && id < 65536)
+    .sort((a, b) => a - b)
+    .slice(0, 255);
+  const bytes: number[] = [
+    0, 0, 0, 6,
+    tree.classId & 0xff,
+    tree.ascendClassId & 0xff,
+    validNodes.length & 0xff,
+  ];
+  for (const id of validNodes) {
+    bytes.push((id >> 8) & 0xff, id & 0xff);
+  }
+  // 0 cluster nodes, 0 masteries
+  bytes.push(0, 0);
+  return `https://www.pathofexile.com/passive-skill-tree/${bytesToUrlBase64(new Uint8Array(bytes))}`;
+}
 
 function escAttr(s: string): string {
   return s
@@ -23,8 +53,12 @@ export function getPoe2WikiUrl(title: string): string {
   return `https://www.poe2wiki.net/wiki/${encodeURI(slug)}`;
 }
 
-export function buildPoe2PobXml(build: Omit<Poe2GeneratedBuild, 'xml' | 'pobCode'>, treeData: Poe2TreeData): string {
-  const { options, classData, ascendancy, damageStyle, defenseStyle, title, tree, skills, gear } = build;
+export function buildPoe2PobXml(
+  build: Omit<Poe2GeneratedBuild, 'xml' | 'pobCode'>,
+  treeData: Poe2TreeData,
+  calcConfig?: Poe2CalcConfig,
+): string {
+  const { options, classData, ascendancy, damageStyle, defenseStyle, title, tree, skills, gear, defenses, offense } = build;
   const lines: string[] = [];
 
   lines.push('<?xml version="1.0" encoding="UTF-8"?>');
@@ -38,6 +72,7 @@ export function buildPoe2PobXml(build: Omit<Poe2GeneratedBuild, 'xml' | 'pobCode
   lines.push(
     `\t\t<Spec title="Randomized PoE2 (${escAttr(options.leagueMode.toUpperCase())} ${escAttr(options.economy.toUpperCase())})" treeVersion="${escAttr(treeData.version)}" classId="${tree.classId}" ascendClassId="${tree.ascendClassId}" classInternalId="${tree.classInternalId}" ascendancyInternalId="${escAttr(tree.ascendancyInternalId)}" secondaryAscendClassId="0" nodes="${tree.nodes.join(',')}" masteryEffects="">`,
   );
+  lines.push(`\t\t\t<URL>${escText(encodePoe2TreeUrl(tree))}</URL>`);
   const jewelEntries = Object.entries(gear.jewelMap).sort(([a], [b]) => Number(a) - Number(b));
   if (jewelEntries.length > 0) {
     lines.push('\t\t\t<Sockets>');
@@ -86,7 +121,20 @@ export function buildPoe2PobXml(build: Omit<Poe2GeneratedBuild, 'xml' | 'pobCode
   lines.push('\t</Items>');
 
   lines.push('\t<Config activeConfigSet="1">');
-  lines.push('\t\t<ConfigSet id="1" title="Default"/>');
+  lines.push('\t\t<ConfigSet id="1" title="Default">');
+  if (options.leagueMode === 'hardcore') {
+    lines.push('\t\t\t<Input name="conditionEnemyRareOrUnique" boolean="true"/>');
+  }
+  if (calcConfig) {
+    if (calcConfig.enduranceCharges) lines.push('\t\t\t<Input name="useEnduranceCharges" boolean="true"/>');
+    if (calcConfig.frenzyCharges) lines.push('\t\t\t<Input name="useFrenzyCharges" boolean="true"/>');
+    if (calcConfig.powerCharges) lines.push('\t\t\t<Input name="usePowerCharges" boolean="true"/>');
+    if (calcConfig.killedRecently) lines.push('\t\t\t<Input name="conditionKilledRecently" boolean="true"/>');
+    if (calcConfig.hitRecently) lines.push('\t\t\t<Input name="conditionHitRecently" boolean="true"/>');
+    if (calcConfig.onslaught) lines.push('\t\t\t<Input name="buffOnslaught" boolean="true"/>');
+    if (calcConfig.enemyShocked) lines.push('\t\t\t<Input name="conditionEnemyShocked" boolean="true"/>');
+  }
+  lines.push('\t\t</ConfigSet>');
   lines.push('\t</Config>');
 
   const mainGems = skills.groups[0]?.gems.map((g) => g.gem.name).join(' - ') ?? skills.mainSkill.name;
@@ -97,6 +145,8 @@ export function buildPoe2PobXml(build: Omit<Poe2GeneratedBuild, 'xml' | 'pobCode
     `Class: ${classData.name} (${ascendancy.name})`,
     `Style: ${damageStyle.toUpperCase()} | Defense: ${defenseStyle.toUpperCase()} | Weapon: ${skills.weaponSetup}`,
     `Main Setup: ${mainGems}`,
+    `Projected ${offense.dpsMode}: ${offense.totalDps.toLocaleString()} DPS`,
+    `Pool: ${defenses.maxLife.toLocaleString()} HP / ${defenses.maxEs.toLocaleString()} ES | Max Hits: ${defenses.physMaxHit.toLocaleString()} Phys / ${defenses.eleMaxHit.toLocaleString()} Ele / ${defenses.chaosMaxHit === null ? 'Immune' : defenses.chaosMaxHit.toLocaleString()} Chaos`,
     `Spirit: ${skills.spiritUsed}/${skills.spiritBudget}`,
     `Passive Points: ${tree.pointsUsed}/${tree.pointsBudget} | Ascendancy: ${tree.ascPointsUsed}/${treeData.points.ascendancyPoints}`,
     `Attributes (base + tree + gear): ${gear.attributes.str} Str / ${gear.attributes.dex} Dex / ${gear.attributes.int} Int`,

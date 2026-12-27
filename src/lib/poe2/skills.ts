@@ -356,3 +356,67 @@ export function generatePoe2Skills(
     spiritBudget,
   };
 }
+
+/**
+ * Rerolls a single support gem slot while strictly preserving PoE 2's unique
+ * support gem and gemFamily rule across every skill group in the build.
+ */
+export function rerollPoe2SupportGem(
+  data: Poe2GameData,
+  skills: Poe2GeneratedSkills,
+  groupIdx: number,
+  gemIdx: number,
+  rng: Rng,
+): Poe2GeneratedSkills {
+  const grp = skills.groups[groupIdx];
+  if (!grp) return skills;
+  const active = grp.gems[0]?.gem;
+  const current = grp.gems[gemIdx];
+  if (!active || !current || !current.gem.support) return skills;
+
+  const usedKeys = new Set<string>();
+  const usedFamilies = new Set<string>();
+  skills.groups.forEach((g, gi) => {
+    g.gems.forEach((inst, ii) => {
+      if (gi === groupIdx && ii === gemIdx) return;
+      if (!inst.gem.support) return;
+      usedKeys.add(inst.gem.key);
+      for (const fam of inst.gem.gemFamily ?? []) usedFamilies.add(fam);
+    });
+  });
+
+  const allSupports = data.gems.filter((g) => g.support && g.name && !g.name.includes('{0}'));
+  let candidates = allSupports.filter(
+    (s) =>
+      s.key !== current.gem.key &&
+      !usedKeys.has(s.key) &&
+      !(s.gemFamily ?? []).some((f) => usedFamilies.has(f)) &&
+      canSupportPoe2Skill(active, s),
+  );
+  if (candidates.length === 0) {
+    return skills;
+  }
+
+  const scored = candidates
+    .map((s) => ({ s, score: scoreSupport(active, s) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 14);
+  const picked = rng.weighted(scored, (x) => Math.max(0.2, x.score ** 1.4))?.s ?? scored[0].s;
+
+  const nextGroups = skills.groups.map((g, gi) => {
+    if (gi !== groupIdx) return g;
+    return {
+      ...g,
+      gems: g.gems.map((inst, ii) =>
+        ii === gemIdx
+          ? { gem: picked, level: Math.min(picked.maxLevel || 20, inst.level), quality: inst.quality, enabled: inst.enabled }
+          : inst,
+      ),
+    };
+  });
+
+  return {
+    ...skills,
+    groups: nextGroups,
+  };
+}

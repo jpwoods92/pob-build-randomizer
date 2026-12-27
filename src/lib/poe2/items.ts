@@ -627,3 +627,157 @@ export function syncPoe2GearWithNewTree(
     requiredAttributes,
   };
 }
+
+/**
+ * Rerolls a single PoE 2 item (equipment, Flask 1/2, Charm 1..N, or tree Jewel)
+ * while preserving its id, slot, and jewelNodeId and recomputing gear totals.
+ */
+export function rerollPoe2GearItem(
+  data: Poe2GameData,
+  options: Poe2BuildOptions,
+  selection: Poe2TreeSelection,
+  tree: Poe2GeneratedTree,
+  gear: Poe2GeneratedGear,
+  itemId: number,
+  rng: Rng,
+  gems: Poe2GemData[],
+): Poe2GeneratedGear {
+  const idx = gear.items.findIndex((it) => it.id === itemId);
+  if (idx < 0) return gear;
+  const old = gear.items[idx];
+  const level = options.level;
+  const ilvl = Math.min(84, Math.max(60, level - 8));
+
+  let replacement: Poe2GeneratedItem;
+
+  if (old.jewelNodeId !== undefined) {
+    const jewelBases = Object.values(data.bases).filter((b) => b.type === 'Jewel');
+    const base = rng.pick(jewelBases);
+    const { explicits } = rollRareMods(data.mods.jewel, base, ilvl, 2, 2, selection, 'Jewel', rng, false);
+    const partial: Omit<Poe2GeneratedItem, 'rawText'> = {
+      id: old.id,
+      slot: old.slot,
+      rarity: 'RARE',
+      name: `${rng.pick(RARE_PREFIXES)} ${rng.pick(RARE_SUFFIXES)}`,
+      baseName: base.name,
+      base,
+      itemLevel: ilvl,
+      quality: 0,
+      sockets: '',
+      runes: [],
+      implicits: base.implicit ? [resolveModLine(base.implicit, rng)] : [],
+      explicits,
+      jewelNodeId: old.jewelNodeId,
+    };
+    replacement = { ...partial, rawText: buildRawText(partial) };
+  } else if (old.slot === 'Flask 1' || old.slot === 'Flask 2') {
+    const kind = old.slot === 'Flask 1' ? 'life' : 'mana';
+    const tag = kind === 'life' ? 'life_flask' : 'mana_flask';
+    const flaskBases = Object.values(data.bases).filter((b) => b.type === 'Flask');
+    let pool = flaskBases.filter((b) => b.tags.includes(tag) || b.name.toLowerCase().includes(`${kind} flask`));
+    const leveled = pool.filter((b) => (getReq(b).level ?? 0) <= level);
+    if (leveled.length > 0) pool = leveled;
+    pool.sort((a, b) => (getReq(b).level ?? 0) - (getReq(a).level ?? 0));
+    const base = pool[0] ?? old.base;
+    const { explicits } = rollRareMods(data.mods.flask, base, ilvl, 1, 1, selection, old.slot, rng, false);
+    const partial: Omit<Poe2GeneratedItem, 'rawText'> = {
+      id: old.id,
+      slot: old.slot,
+      rarity: 'MAGIC',
+      name: base.name,
+      baseName: base.name,
+      base,
+      itemLevel: ilvl,
+      quality: 20,
+      sockets: '',
+      runes: [],
+      implicits: base.implicit ? [resolveModLine(base.implicit, rng)] : [],
+      explicits,
+    };
+    replacement = { ...partial, rawText: buildRawText(partial) };
+  } else if (old.slot.startsWith('Charm ')) {
+    const charmBases = Object.values(data.bases).filter((b) => b.type === 'Charm');
+    const otherNames = new Set(gear.items.filter((it) => it.id !== old.id && it.slot.startsWith('Charm ')).map((it) => it.baseName));
+    const avail = charmBases.filter((b) => !otherNames.has(b.name));
+    const base = rng.pick(avail.length > 0 ? avail : charmBases);
+    const { explicits } = rollRareMods(data.mods.charm, base, ilvl, 1, 1, selection, old.slot, rng, false);
+    const partial: Omit<Poe2GeneratedItem, 'rawText'> = {
+      id: old.id,
+      slot: old.slot,
+      rarity: 'MAGIC',
+      name: base.name,
+      baseName: base.name,
+      base,
+      itemLevel: ilvl,
+      quality: 20,
+      sockets: '',
+      runes: [],
+      implicits: base.implicit ? [resolveModLine(base.implicit, rng)] : [],
+      explicits,
+    };
+    replacement = { ...partial, rawText: buildRawText(partial) };
+  } else {
+    const defStyle = ['Helmet', 'Body Armour', 'Gloves', 'Boots'].includes(old.slot) || (old.slot === 'Weapon 2' && /shield|buckler|targe|focus/i.test(old.base.type))
+      ? selection.defenseStyle
+      : null;
+    const base = pickBase(data.bases, old.base.type, level, defStyle, rng);
+    const { explicits } = rollRareMods(data.mods.item, base, ilvl, 3, 3, selection, old.slot, rng, true);
+    const runes = pickRunesForItem(data.mods.runes, old.slot, base, level, true, rng);
+    const sockets = runes.length > 0 ? Array(runes.length).fill('S').join(' ') : '';
+    const charmSlots = old.slot === 'Belt' ? (old.charmSlots ?? 2) : undefined;
+    const partial: Omit<Poe2GeneratedItem, 'rawText'> = {
+      id: old.id,
+      slot: old.slot,
+      rarity: 'RARE',
+      name: `${rng.pick(RARE_PREFIXES)} ${rng.pick(RARE_SUFFIXES)}`,
+      baseName: base.name,
+      base,
+      itemLevel: ilvl,
+      quality: ['Ring 1', 'Ring 2', 'Amulet', 'Belt'].includes(old.slot) ? 0 : 20,
+      sockets,
+      charmSlots,
+      runes,
+      implicits: base.implicit ? [resolveModLine(base.implicit, rng)] : [],
+      explicits,
+    };
+    replacement = { ...partial, rawText: buildRawText(partial) };
+  }
+
+  const nextItems = gear.items.map((it) => (it.id === old.id ? replacement : it));
+
+  const totals = {
+    fire: -60,
+    cold: -60,
+    lightning: -60,
+    chaos: 0,
+    str: tree.attributes.str,
+    dex: tree.attributes.dex,
+    int: tree.attributes.int,
+    spirit: 0,
+  };
+  for (const it of nextItems) {
+    if (it.jewelNodeId !== undefined) continue;
+    if (it.base.spirit) totals.spirit += it.base.spirit;
+    parseLineStats(it.implicits, totals);
+    parseLineStats(it.explicits, totals);
+    for (const r of it.runes) parseLineStats(r.lines, totals);
+  }
+
+  return {
+    ...gear,
+    items: nextItems,
+    spiritFromGear: totals.spirit,
+    resists: {
+      fire: totals.fire,
+      cold: totals.cold,
+      lightning: totals.lightning,
+      chaos: totals.chaos,
+    },
+    attributes: {
+      str: totals.str,
+      dex: totals.dex,
+      int: totals.int,
+    },
+    requiredAttributes: computePoe2RequiredAttributes(nextItems, gems),
+  };
+}

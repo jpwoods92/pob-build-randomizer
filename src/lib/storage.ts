@@ -1,5 +1,6 @@
 import type { BuildOptions } from './archetype.ts';
 import { serializeTargetsKey, type BuildRerollOp, type GeneratedBuild } from './generator.ts';
+import type { Poe2BuildOptions, Poe2GeneratedBuild, Poe2RerollOp } from './poe2/types.ts';
 
 export const SAVED_BUILDS_STORAGE_KEY = 'pob-randomizer-saved-builds';
 const MAX_SAVED_BUILDS = 50;
@@ -11,11 +12,14 @@ export interface StorageLike {
 
 export interface SavedBuildEntry {
   id: string;
+  game?: 'poe1' | 'poe2';
   name: string;
   savedAt: string;
   treeVersion: string;
   options: BuildOptions;
+  poe2Options?: Poe2BuildOptions;
   rerolls?: BuildRerollOp[];
+  poe2Rerolls?: Poe2RerollOp[];
   summary: {
     title: string;
     className: string;
@@ -178,4 +182,81 @@ export function deleteSavedBuild(
 
 export function clearSavedBuilds(storage: StorageLike | null = defaultStorage()): SavedBuildEntry[] {
   return persistSavedBuilds([], storage);
+}
+
+export function buildPoe2OptionsSignature(opts: Poe2BuildOptions): string {
+  const targetParts = opts.targets
+    ? Object.entries(opts.targets)
+        .filter(([, v]) => typeof v === 'number' && Number.isFinite(v) && v > 0)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}=${Math.round(v!)}`)
+        .join('&')
+    : '';
+  const base = [
+    'poe2',
+    opts.seed,
+    opts.leagueMode,
+    opts.economy,
+    opts.classId,
+    opts.ascendancyIndex,
+    opts.level,
+    opts.damageStyle,
+    opts.defenseStyle,
+  ].join('|');
+  return targetParts ? `${base}|t:${targetParts}` : base;
+}
+
+export function savePoe2BuildToStorage(
+  build: Poe2GeneratedBuild,
+  treeVersion: string,
+  customName?: string,
+  storage: StorageLike | null = defaultStorage(),
+): { entries: SavedBuildEntry[]; saved: SavedBuildEntry; updated: boolean } {
+  const existing = loadSavedBuilds(storage);
+  const id = buildPoe2OptionsSignature(build.options);
+  const prevIdx = existing.findIndex((e) => e.id === id);
+  const name = customName?.trim() || (prevIdx >= 0 ? existing[prevIdx].name : build.title);
+  const poe2Rerolls = build.rerolls && build.rerolls.length > 0 ? build.rerolls.map((op) => ({ ...op })) : undefined;
+
+  const compatOptions: BuildOptions = {
+    seed: build.options.seed,
+    leagueMode: build.options.leagueMode,
+    economy: build.options.economy,
+    classId: build.options.classId,
+    ascendancyIndex: build.options.ascendancyIndex,
+    level: build.options.level,
+    damageStyle: build.options.damageStyle,
+    defenseStyle: build.options.defenseStyle === 'es' ? 'es' : 'life',
+  };
+
+  const entry: SavedBuildEntry = {
+    id,
+    game: 'poe2',
+    name,
+    savedAt: new Date().toISOString(),
+    treeVersion,
+    options: compatOptions,
+    poe2Options: {
+      ...build.options,
+      targets: build.options.targets ? { ...build.options.targets } : undefined,
+    },
+    ...(poe2Rerolls ? { poe2Rerolls } : {}),
+    summary: {
+      title: build.title,
+      className: build.classData.name,
+      ascendancyName: build.ascendancy.name,
+      mainSkill: build.skills.mainSkill.name,
+      damageStyle: build.damageStyle,
+      defenseStyle: build.defenseStyle,
+      dpsMode: build.offense.dpsMode,
+      totalDps: build.offense.totalDps,
+      maxLife: build.defenses.maxLife,
+      maxEs: build.defenses.maxEs,
+      effEleRes: build.defenses.effEleRes,
+      effChaosRes: build.defenses.effChaosRes,
+    },
+  };
+
+  const next = [entry, ...existing.filter((e) => e.id !== id)];
+  return { entries: persistSavedBuilds(next, storage), saved: entry, updated: prevIdx >= 0 };
 }

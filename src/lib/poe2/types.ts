@@ -1,4 +1,4 @@
-// Data and build types for the Path of Exile 2 engine (Milestone 2).
+// Data and build types for the Path of Exile 2 engine.
 import type { AscendancyData, ClassData, TreeData, TreeNode } from '../types.ts';
 
 export type Poe2AttrChoice = 'str' | 'dex' | 'int';
@@ -7,6 +7,69 @@ export type Poe2DamageStyle = 'attack' | 'spell' | 'minion' | 'totem' | 'dot';
 export type Poe2DefenseStyle = 'armour' | 'evasion' | 'es' | 'hybrid';
 export type Poe2LeagueMode = 'softcore' | 'hardcore';
 export type Poe2EconomyMode = 'ssf' | 'trade';
+
+export type Poe2TargetStatKey =
+  | 'minHp'
+  | 'minDps'
+  | 'minPhysMaxHit'
+  | 'minEleMaxHit'
+  | 'minChaosMaxHit'
+  | 'minSpirit'
+  | 'minEvasion'
+  | 'minBlock';
+
+export type Poe2BuildTargets = Partial<Record<Poe2TargetStatKey, number>>;
+
+export type Poe2RerollOp =
+  | { kind: 'item'; itemId: number; seed: string }
+  | { kind: 'support'; groupIdx: number; gemIdx: number; seed: string }
+  | { kind: 'tree'; seed: string };
+
+export interface Poe2CalcConfig {
+  combatBuffs: boolean;
+  charmsActive: boolean;
+  enduranceCharges: boolean;
+  frenzyCharges: boolean;
+  powerCharges: boolean;
+  cursesActive: boolean;
+  killedRecently: boolean;
+  hitRecently: boolean;
+  onslaught: boolean;
+  enemyShocked: boolean;
+}
+
+export interface Poe2ProjectedDefenses {
+  maxLife: number;
+  lifePct: number;
+  maxEs: number;
+  esPct: number;
+  maxMana: number;
+  manaPct: number;
+  armour: number;
+  evasion: number;
+  evadeChancePct: number;
+  blockChancePct: number;
+  maxFireRes: number;
+  maxColdRes: number;
+  maxLightRes: number;
+  maxChaosRes: number;
+  effEleRes: number;
+  effChaosRes: number;
+  physMaxHit: number;
+  eleMaxHit: number;
+  chaosMaxHit: number | null;
+}
+
+export interface Poe2ProjectedOffense {
+  dpsMode: 'Hit DPS' | 'DoT DPS' | 'Minion DPS' | 'Totem DPS';
+  skillLevel: number;
+  hitDmg: number;
+  rateLabel: string;
+  incDamagePct: number;
+  critChancePct: number;
+  critMultiPct: number;
+  totalDps: number;
+}
 
 export type Poe2WeaponSetup =
   | 'bow_quiver'
@@ -152,6 +215,7 @@ export interface Poe2BuildOptions {
   level: number;
   damageStyle: Poe2DamageStyle | 'random';
   defenseStyle: Poe2DefenseStyle | 'random';
+  targets?: Poe2BuildTargets;
 }
 
 export interface Poe2GeneratedTree {
@@ -238,6 +302,9 @@ export interface Poe2GeneratedBuild {
   tree: Poe2GeneratedTree;
   skills: Poe2GeneratedSkills;
   gear: Poe2GeneratedGear;
+  defenses: Poe2ProjectedDefenses;
+  offense: Poe2ProjectedOffense;
+  rerolls?: Poe2RerollOp[];
   xml: string;
   pobCode: string;
 }
