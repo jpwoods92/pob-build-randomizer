@@ -2,7 +2,7 @@
   "name": "pob-build-randomizer",
   "private": true,
   "version": "0.1.0",
-  "description": "Path of Exile 1 build randomizer that produces Path of Building import codes with a full passive tree, gems and gear",
+  "description": "Path of Exile 1 & 2 build randomizer that produces Path of Building import codes with a full passive tree, gems and gear",
   "type": "module",
   "scripts": {
     "dev": "vite",
