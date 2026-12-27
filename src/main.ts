@@ -153,8 +153,8 @@ interface NavItemDef {
 const NAV_ITEMS: NavItemDef[] = [
   { view: 'dashboard', label: 'Dashboard', shortLabel: 'Home', icon: 'dashboard' },
   { view: 'tree', label: 'Passive Tree', shortLabel: 'Tree', icon: 'tree' },
-  { view: 'skills', label: 'Skill Gems', shortLabel: 'Gems', icon: 'skills', poe1Only: true },
-  { view: 'gear', label: 'Gear & Flasks', shortLabel: 'Gear', icon: 'gear', poe1Only: true },
+  { view: 'skills', label: 'Skill Gems', shortLabel: 'Gems', icon: 'skills' },
+  { view: 'gear', label: 'Gear & Flasks', shortLabel: 'Gear', icon: 'gear' },
   { view: 'export', label: 'PoB Export', shortLabel: 'Export', icon: 'export' },
   { view: 'saved', label: 'Saved Builds', shortLabel: 'Saved', icon: 'saved', pillId: 'saved', poe1Only: true },
 ];
@@ -630,7 +630,7 @@ async function main() {
     populateGameDropdowns();
     updateKnobSummary();
 
-    if (isPoe2 && (activeView === 'skills' || activeView === 'gear' || activeView === 'saved')) {
+    if (isPoe2 && activeView === 'saved') {
       switchView('dashboard');
     }
   }
@@ -933,6 +933,8 @@ async function main() {
     updateKnobSummary();
     renderPoe2Dashboard(build);
     renderPoe2TreeSide(build);
+    renderPoe2Skills(build);
+    renderPoe2Gear(build);
     renderPoe2Export(build);
     treeCanvas?.setBuildTree(build.tree);
     if (ws) ws.scrollTop = prevScroll;
@@ -1030,6 +1032,11 @@ async function main() {
     if (!poe2Data) return;
     const { nodes } = poe2Data.tree;
     const t = b.tree;
+    const r = b.gear.resists;
+    const at = b.gear.attributes;
+    const req = b.gear.requiredAttributes;
+    const eleCapped = r.fire >= 75 && r.cold >= 75 && r.lightning >= 75;
+    const attrsAllMet = at.str >= req.str && at.dex >= req.dex && at.int >= req.int;
     const ascNotableNodes = t.ascendancyNodes
       .map((id) => ({ id, node: nodes[String(id)] }))
       .filter((x) => x.node && x.node.t === 'notable');
@@ -1039,14 +1046,18 @@ async function main() {
     const notableNodes = t.nodes
       .map((id) => ({ id, node: nodes[String(id)] }))
       .filter((x) => x.node && x.node.t === 'notable' && !x.node.a);
-    const totalAttrNodes = t.strNodes.length + t.dexNodes.length + t.intNodes.length;
+    const mainLinks = b.skills.groups[0]?.gems.length ?? 1;
+    const spiritPct = b.skills.spiritBudget > 0
+      ? Math.min(100, Math.round((b.skills.spiritUsed / b.skills.spiritBudget) * 100))
+      : 0;
+    const fmtRes = (val: number) => (val >= 75 ? `75% (${val}%)` : `${val}% / 75%`);
 
     document.getElementById('view-dashboard')!.innerHTML = `
       <div class="bento-card dash-hero">
         <div class="card-head">
           <div>
             <h2 class="hero-title">${esc(b.title)}</h2>
-            <p class="card-sub">Level ${b.options.level} ${esc(b.classData.name)} · ${esc(b.ascendancy.name)}</p>
+            <p class="card-sub">Level ${b.options.level} ${esc(b.classData.name)} · ${esc(b.ascendancy.name)} · ${esc(b.skills.weaponSetup.replace(/_/g, ' '))}</p>
             <div class="badges">
               <span class="badge badge-poe2">PoE 2 · ${esc(poe2Data.tree.display)}</span>
               <span class="badge ${b.options.leagueMode === 'hardcore' ? 'badge-hc' : 'badge-sc'}">${esc(b.options.leagueMode)}</span>
@@ -1063,15 +1074,15 @@ async function main() {
         <div class="hero-summary">
           <div class="dash-col">
             <div class="dash-col-head">
-              <span class="dash-col-label">Passive Budget</span>
-              <span class="dash-col-meta">Lv ${b.options.level}</span>
+              <span class="dash-col-label">Main Skill &amp; Spirit</span>
+              <span class="dash-col-meta">${mainLinks}L</span>
             </div>
-            <div class="dash-dps-val">${t.pointsUsed} / ${t.pointsBudget} pts</div>
+            <div class="dash-dps-val">${esc(b.skills.mainSkill.name)}</div>
             <div class="dash-dps-inline">
+              <div><span>Spirit</span> <strong>${b.skills.spiritUsed} / ${b.skills.spiritBudget}</strong></div>
+              <div><span>Passives</span> <strong>${t.pointsUsed} / ${t.pointsBudget}</strong></div>
               <div><span>Ascendancy</span> <strong>${t.ascPointsUsed} / ${poe2Data.tree.points.ascendancyPoints}</strong></div>
-              <div><span>Notables</span> <strong>${notableNodes.length}</strong></div>
-              <div><span>Jewel Sockets</span> <strong>${t.jewelSockets.length}</strong></div>
-              <div><span>Attr Nodes</span> <strong>${totalAttrNodes}</strong></div>
+              <div><span>Skill Groups</span> <strong>${b.skills.groups.length}</strong></div>
             </div>
           </div>
 
@@ -1089,20 +1100,21 @@ async function main() {
 
           <div class="dash-col">
             <div class="dash-col-head">
-              <span class="dash-col-label">Attributes (Base + Tree)</span>
+              <span class="dash-col-label">Attributes</span>
+              <span class="dash-status-text ${attrsAllMet ? 'is-ok' : 'is-deficit'}">${attrsAllMet ? 'All Met' : 'Deficit'}</span>
             </div>
             <div class="dash-bp-list">
               <div class="dash-bp-row">
                 <span class="dash-bp-label"><i class="gem-dot gem-c1 poe2-attr-dot"></i>Strength</span>
-                <span class="poe2-attr-total"><strong>${t.attributes.str}</strong> <span class="tt-muted">(${t.strNodes.length} nodes)</span></span>
+                <span class="poe2-attr-total"><strong class="${at.str >= req.str ? '' : 'is-deficit'}">${at.str}</strong> <span class="tt-muted">/ ${req.str} req</span></span>
               </div>
               <div class="dash-bp-row">
                 <span class="dash-bp-label"><i class="gem-dot gem-c2 poe2-attr-dot"></i>Dexterity</span>
-                <span class="poe2-attr-total"><strong>${t.attributes.dex}</strong> <span class="tt-muted">(${t.dexNodes.length} nodes)</span></span>
+                <span class="poe2-attr-total"><strong class="${at.dex >= req.dex ? '' : 'is-deficit'}">${at.dex}</strong> <span class="tt-muted">/ ${req.dex} req</span></span>
               </div>
               <div class="dash-bp-row">
                 <span class="dash-bp-label"><i class="gem-dot gem-c3 poe2-attr-dot"></i>Intelligence</span>
-                <span class="poe2-attr-total"><strong>${t.attributes.int}</strong> <span class="tt-muted">(${t.intNodes.length} nodes)</span></span>
+                <span class="poe2-attr-total"><strong class="${at.int >= req.int ? '' : 'is-deficit'}">${at.int}</strong> <span class="tt-muted">/ ${req.int} req</span></span>
               </div>
             </div>
           </div>
@@ -1110,14 +1122,39 @@ async function main() {
       </div>
 
       <div class="bento-card dash-stats">
-        <div class="dash-section-head">
-          <h3>Allocated Notables (${notableNodes.length})</h3>
-          <button type="button" class="btn btn-sm" id="poe2-open-tree-btn"><span>Inspect Tree</span>${svgIcon(ICONS.arrowRight, 'btn-icon')}</button>
+        <div class="dash-stats-grid">
+          <div class="dash-stats-col">
+            <div class="dash-section-head">
+              <h3>Resistances</h3>
+              <span class="dash-status-text ${eleCapped ? 'is-ok' : 'is-deficit'}">${eleCapped ? 'Ele Capped' : 'Uncapped'}</span>
+            </div>
+            <div class="meter-stack">
+              ${meterHtml('Fire', fmtRes(r.fire), (Math.max(0, r.fire) / 75) * 100, '#ef4444')}
+              ${meterHtml('Cold', fmtRes(r.cold), (Math.max(0, r.cold) / 75) * 100, '#3b82f6')}
+              ${meterHtml('Lightning', fmtRes(r.lightning), (Math.max(0, r.lightning) / 75) * 100, '#eab308')}
+              ${meterHtml('Chaos', fmtRes(r.chaos), (Math.max(0, r.chaos) / 75) * 100, '#8b5cf6')}
+            </div>
+
+            <div class="dash-attrs">
+              <div class="dash-section-head">
+                <h3>Spirit Budget</h3>
+                <span class="dash-col-meta">${b.skills.spiritBudget - b.skills.spiritUsed} unreserved</span>
+              </div>
+              ${meterHtml('Reserved Spirit', `${b.skills.spiritUsed} / ${b.skills.spiritBudget}`, spiritPct, 'var(--lime)')}
+            </div>
+          </div>
+
+          <div class="dash-stats-col dash-stats-col-right">
+            <div class="dash-section-head">
+              <h3>Allocated Notables (${notableNodes.length})</h3>
+              <button type="button" class="btn btn-sm" id="poe2-open-tree-btn"><span>Inspect Tree</span>${svgIcon(ICONS.arrowRight, 'btn-icon')}</button>
+            </div>
+            <div class="dash-node-list">
+              ${notableNodes.map(({ id, node }) => `<span class="dash-node-item is-ks" tabindex="0" data-hover-node="${id}">${esc(node.n)}</span>`).join('') || '<span class="tt-muted">None</span>'}
+            </div>
+            <p class="poe2-milestone-note">Projected DPS / Max-Hit calculations and target steering arrive in Milestone 3.</p>
+          </div>
         </div>
-        <div class="dash-node-list">
-          ${notableNodes.map(({ id, node }) => `<span class="dash-node-item is-ks" tabindex="0" data-hover-node="${id}">${esc(node.n)}</span>`).join('') || '<span class="tt-muted">None</span>'}
-        </div>
-        <p class="poe2-milestone-note">Skills, Spirit, Gear &amp; Stats are coming in Milestones 2–3; this PoB2 code exports your full class, ascendancy, passive tree, and attribute node choices.</p>
       </div>
     `;
 
@@ -1127,6 +1164,151 @@ async function main() {
     document.getElementById('poe2-open-tree-btn')?.addEventListener('click', () => {
       switchView('tree');
     });
+  }
+
+  function renderPoe2Skills(b: Poe2GeneratedBuild) {
+    document.getElementById('view-skills')!.innerHTML = `
+      <div class="bento-card poe2-spirit-strip">
+        <div>
+          <strong>Spirit Reserved:</strong> ${b.skills.spiritUsed} / ${b.skills.spiritBudget}
+          <span class="tt-muted" style="margin-left:8px;">(${b.skills.spiritBudget - b.skills.spiritUsed} available · unique support gems enforced)</span>
+        </div>
+        <span class="badge badge-poe2">${esc(b.skills.weaponSetup.replace(/_/g, ' '))}</span>
+      </div>
+      <div class="skills-grid" style="margin-top:14px;">
+        ${b.skills.groups.map((grp, gIdx) => `
+          <div class="bento-card">
+            <div class="card-head">
+              <div>
+                <h3>${esc(grp.label)}</h3>
+                <p class="card-sub">${grp.spiritCost > 0 ? `${grp.spiritCost} Spirit` : 'Active Skill Group'}</p>
+              </div>
+              <span class="badge">${grp.gems.length}G</span>
+            </div>
+            <div class="gem-list">
+              ${grp.gems.map((gi, idx) => `
+                <div class="gem-row gem-row-hover" tabindex="0" data-grp="${gIdx}" data-gem="${idx}">
+                  <span style="display:flex;align-items:center;">
+                    <i class="gem-dot gem-c${gi.gem.color}"></i>
+                    ${esc(gi.gem.name)}
+                  </span>
+                  <span class="gem-row-right">
+                    ${gi.gem.spiritCost ? `<span class="badge badge-poe2" style="padding:1px 6px;font-size:0.65rem;">${gi.gem.spiritCost} SP</span>` : ''}
+                    <span class="gem-meta">Lv ${gi.level} / ${gi.quality}%</span>
+                  </span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function renderPoe2GearCard(item: Poe2GeneratedBuild['gear']['items'][number], slotLabel?: string): string {
+    const runeHtml = item.runes.length > 0
+      ? `<div class="item-runes">${item.runes.map((r) => `<div class="item-rune">${esc(r.name)}: ${esc(r.lines.join(', '))}</div>`).join('')}</div>`
+      : '';
+    return `
+      <div class="item-card gear-item-card rarity-${item.rarity}" data-item-id="${item.id}">
+        <div class="gear-item-head">
+          <div class="gear-item-titles">
+            <div class="item-name-${item.rarity}">${esc(item.name)}</div>
+            <div class="item-base">${esc(item.baseName)}</div>
+          </div>
+          <div class="gear-item-head-top">
+            <span class="gear-slot-tag">${esc(slotLabel ?? item.slot)}</span>
+          </div>
+        </div>
+        <div class="item-meta-line">
+          <span>iLvl ${item.itemLevel}</span>
+          ${item.quality ? `<span>+${item.quality}%</span>` : ''}
+          ${item.base.spirit ? `<span>Spirit ${item.base.spirit}</span>` : ''}
+          ${item.charmSlots ? `<span>${item.charmSlots} Charms</span>` : ''}
+          ${item.sockets ? `<span>${esc(item.sockets)}</span>` : ''}
+        </div>
+        ${runeHtml}
+        ${item.implicits.length ? `<div class="item-implicits">${item.implicits.map(esc).join('<br>')}</div>` : ''}
+        <div class="item-mods">
+          ${item.explicits.map((line) => `<div>${esc(line)}</div>`).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPoe2Gear(b: Poe2GeneratedBuild) {
+    const itemById = new Map(b.gear.items.map((it) => [it.id, it]));
+    const slotItem = (slot: string) => {
+      const id = b.gear.slotMap[slot];
+      return id ? itemById.get(id) : undefined;
+    };
+    const renderSlot = (slot: string, areaClass: string, emptyNote?: string) => {
+      const it = slotItem(slot);
+      if (it) return `<div class="gear-slot ${areaClass}">${renderPoe2GearCard(it, slot)}</div>`;
+      return `
+        <div class="gear-slot ${areaClass}">
+          <div class="item-card gear-item-card gear-slot-empty">
+            <div class="gear-slot-tag">${esc(slot)}</div>
+            <div class="gear-empty-note">${esc(emptyNote ?? 'Empty')}</div>
+          </div>
+        </div>
+      `;
+    };
+
+    const flasks = ['Flask 1', 'Flask 2']
+      .map((s) => slotItem(s))
+      .filter((it): it is NonNullable<typeof it> => Boolean(it));
+    const charms = ['Charm 1', 'Charm 2', 'Charm 3']
+      .map((s) => slotItem(s))
+      .filter((it): it is NonNullable<typeof it> => Boolean(it));
+    const jewels = b.gear.items.filter((it) => it.jewelNodeId !== undefined);
+
+    document.getElementById('view-gear')!.innerHTML = `
+      <div class="gear-layout">
+        <div class="bento-card gear-equipment-panel">
+          <div class="card-head gear-section-head">
+            <div>
+              <h2>Equipment</h2>
+              <p class="card-sub">${esc(b.skills.weaponSetup.replace(/_/g, ' '))} · ${esc(b.defenseStyle)} profile · Spirit from gear: +${b.gear.spiritFromGear}</p>
+            </div>
+          </div>
+
+          <div class="gear-paperdoll">
+            ${renderSlot('Weapon 1', 'slot-weapon1')}
+            ${renderSlot('Helmet', 'slot-helmet')}
+            ${renderSlot('Weapon 2', 'slot-weapon2', 'Occupied by 2H Weapon')}
+            ${renderSlot('Body Armour', 'slot-body')}
+            ${renderSlot('Amulet', 'slot-amulet')}
+            ${renderSlot('Ring 1', 'slot-ring1')}
+            ${renderSlot('Ring 2', 'slot-ring2')}
+            ${renderSlot('Gloves', 'slot-gloves')}
+            ${renderSlot('Belt', 'slot-belt')}
+            ${renderSlot('Boots', 'slot-boots')}
+          </div>
+
+          <div class="poe2-flasks-charms">
+            ${flasks.map((f) => renderPoe2GearCard(f, f.slot)).join('')}
+            ${charms.map((c) => renderPoe2GearCard(c, c.slot)).join('')}
+          </div>
+        </div>
+
+        ${jewels.length > 0 ? `
+          <div class="bento-card gear-jewels-panel">
+            <div class="gear-jewel-group">
+              <div class="card-head gear-section-head">
+                <div>
+                  <h3>Jewels</h3>
+                  <p class="card-sub">${jewels.length} jewel socket${jewels.length === 1 ? '' : 's'} allocated</p>
+                </div>
+              </div>
+              <div class="gear-jewels-grid">
+                ${jewels.map((j) => renderPoe2GearCard(j, `Socket #${j.jewelNodeId}`)).join('')}
+              </div>
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `;
   }
 
   function renderPoe2TreeSide(b: Poe2GeneratedBuild) {
@@ -2002,10 +2184,32 @@ async function main() {
     }
   });
 
+  const openPoe2Wiki = (title: string) => {
+    const slug = title.trim().replace(/\s+/g, '_');
+    openWikiInNewTab(`https://www.poe2wiki.net/wiki/${encodeURI(slug)}`);
+  };
+
   const showGemTooltipFor = (row: HTMLElement) => {
-    if (!currentBuild) return;
     const gIdx = Number(row.dataset.grp);
     const idx = Number(row.dataset.gem);
+    if (activeGame === 'poe2') {
+      const gi = currentPoe2Build?.skills.groups[gIdx]?.gems[idx];
+      if (!gi) return;
+      const tagLine = gi.gem.tagString || formatGemTags(gi.gem.tags);
+      const kind = gi.gem.support ? 'Support' : (gi.gem.gemType ?? 'Active');
+      gemTooltip.innerHTML = `
+        <div class="gt-head">
+          <span><i class="gem-dot gem-c${gi.gem.color}"></i>${esc(gi.gem.name)}</span>
+          <span class="gt-kind">${esc(kind)} · Lv ${gi.level}/${gi.quality}%</span>
+        </div>
+        ${gi.gem.spiritCost ? `<div class="gt-tags">Spirit Reservation: ${gi.gem.spiritCost}</div>` : ''}
+        ${tagLine ? `<div class="gt-tags">${esc(tagLine)}</div>` : ''}
+        ${gi.gem.description ? `<div class="gt-desc">${esc(gi.gem.description)}</div>` : ''}
+      `;
+      positionFloatingTip(row);
+      return;
+    }
+    if (!currentBuild) return;
     const gi = currentBuild.skills.groups[gIdx]?.gems[idx];
     if (!gi) return;
     const tagLine = formatGemTags(gi.gem.tags);
@@ -2040,15 +2244,29 @@ async function main() {
     gemTooltip.classList.add('hidden');
   });
   viewSkillsEl.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' || !currentBuild) return;
+    if (e.key !== 'Enter') return;
     const targetEl = e.target as HTMLElement;
     if (targetEl.closest('button[data-reroll-grp]')) return;
     const row = targetEl.closest<HTMLElement>('.gem-row[data-grp][data-gem]');
     if (!row) return;
+    if (activeGame === 'poe2') {
+      const gi = currentPoe2Build?.skills.groups[Number(row.dataset.grp)]?.gems[Number(row.dataset.gem)];
+      if (gi) openPoe2Wiki(gi.gem.name);
+      return;
+    }
+    if (!currentBuild) return;
     const gi = currentBuild.skills.groups[Number(row.dataset.grp)]?.gems[Number(row.dataset.gem)];
     if (gi) openWikiInNewTab(getPoeWikiGemUrl(gi.gem));
   });
   viewSkillsEl.addEventListener('click', async (e) => {
+    if (activeGame === 'poe2') {
+      if (window.getSelection()?.toString() || !currentPoe2Build) return;
+      const row = (e.target as HTMLElement).closest<HTMLElement>('.gem-row[data-grp][data-gem]');
+      if (!row) return;
+      const gi = currentPoe2Build.skills.groups[Number(row.dataset.grp)]?.gems[Number(row.dataset.gem)];
+      if (gi) openPoe2Wiki(gi.gem.name);
+      return;
+    }
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-reroll-grp]');
     if (btn) {
       if (btn.disabled || !currentBuild) return;
@@ -2239,6 +2457,14 @@ async function main() {
   });
 
   document.getElementById('view-gear')!.addEventListener('click', async (e) => {
+    if (activeGame === 'poe2') {
+      if (window.getSelection()?.toString() || !currentPoe2Build) return;
+      const card = (e.target as HTMLElement).closest<HTMLElement>('.gear-item-card[data-item-id]');
+      if (!card) return;
+      const item = currentPoe2Build.gear.items.find((it) => it.id === Number(card.dataset.itemId));
+      if (item) openPoe2Wiki(item.rarity === 'UNIQUE' ? item.name : item.baseName);
+      return;
+    }
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-reroll-item]');
     if (btn) {
       if (!currentBuild || !poe1Data) return;

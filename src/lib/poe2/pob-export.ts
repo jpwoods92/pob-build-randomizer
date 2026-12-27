@@ -18,8 +18,13 @@ function escText(s: string): string {
     .replace(/>/g, '&gt;');
 }
 
+export function getPoe2WikiUrl(title: string): string {
+  const slug = title.trim().replace(/\s+/g, '_');
+  return `https://www.poe2wiki.net/wiki/${encodeURI(slug)}`;
+}
+
 export function buildPoe2PobXml(build: Omit<Poe2GeneratedBuild, 'xml' | 'pobCode'>, treeData: Poe2TreeData): string {
-  const { options, classData, ascendancy, damageStyle, defenseStyle, title, tree } = build;
+  const { options, classData, ascendancy, damageStyle, defenseStyle, title, tree, skills, gear } = build;
   const lines: string[] = [];
 
   lines.push('<?xml version="1.0" encoding="UTF-8"?>');
@@ -33,7 +38,16 @@ export function buildPoe2PobXml(build: Omit<Poe2GeneratedBuild, 'xml' | 'pobCode
   lines.push(
     `\t\t<Spec title="Randomized PoE2 (${escAttr(options.leagueMode.toUpperCase())} ${escAttr(options.economy.toUpperCase())})" treeVersion="${escAttr(treeData.version)}" classId="${tree.classId}" ascendClassId="${tree.ascendClassId}" classInternalId="${tree.classInternalId}" ascendancyInternalId="${escAttr(tree.ascendancyInternalId)}" secondaryAscendClassId="0" nodes="${tree.nodes.join(',')}" masteryEffects="">`,
   );
-  lines.push('\t\t\t<Sockets/>');
+  const jewelEntries = Object.entries(gear.jewelMap).sort(([a], [b]) => Number(a) - Number(b));
+  if (jewelEntries.length > 0) {
+    lines.push('\t\t\t<Sockets>');
+    for (const [nodeIdStr, itemId] of jewelEntries) {
+      lines.push(`\t\t\t\t<Socket nodeId="${nodeIdStr}" itemId="${itemId}"/>`);
+    }
+    lines.push('\t\t\t</Sockets>');
+  } else {
+    lines.push('\t\t\t<Sockets/>');
+  }
   lines.push('\t\t\t<Overrides>');
   lines.push(
     `\t\t\t\t<AttributeOverride strNodes="${tree.strNodes.join(',')}" dexNodes="${tree.dexNodes.join(',')}" intNodes="${tree.intNodes.join(',')}"/>`,
@@ -42,29 +56,52 @@ export function buildPoe2PobXml(build: Omit<Poe2GeneratedBuild, 'xml' | 'pobCode
   lines.push('\t\t</Spec>');
   lines.push('\t</Tree>');
 
-  lines.push('\t<Skills activeSkillSet="1">');
-  lines.push('\t\t<SkillSet id="1" title="Default"/>');
+  lines.push('\t<Skills activeSkillSet="1" defaultGemLevel="normalMaximum" defaultGemQuality="20" sortGemsByDPS="true" showSupportGemTypes="ALL">');
+  lines.push('\t\t<SkillSet id="1" title="Default">');
+  for (const grp of skills.groups) {
+    lines.push(
+      `\t\t\t<Skill enabled="${grp.enabled}" includeInFullDPS="${grp.includeInFullDps}" label="${escAttr(grp.label)}" set1="true" set2="true" mainActiveSkill="1" mainActiveSkillCalcs="1">`,
+    );
+    for (const gi of grp.gems) {
+      lines.push(
+        `\t\t\t\t<Gem nameSpec="${escAttr(gi.gem.name)}" skillId="${escAttr(gi.gem.skillId)}" gemId="${escAttr(gi.gem.gameId)}" variantId="${escAttr(gi.gem.variantId)}" level="${gi.level}" quality="${gi.quality}" enabled="${gi.enabled}" enableGlobal1="true" enableGlobal2="false" count="1"/>`,
+      );
+    }
+    lines.push('\t\t\t</Skill>');
+  }
+  lines.push('\t\t</SkillSet>');
   lines.push('\t</Skills>');
 
-  lines.push('\t<Items activeItemSet="1">');
-  lines.push('\t\t<ItemSet id="1" title="Default"/>');
+  lines.push('\t<Items activeItemSet="1" useSecondWeaponSet="false" showStatDifferences="true">');
+  for (const item of gear.items) {
+    lines.push(`\t\t<Item id="${item.id}">`);
+    lines.push(escText(item.rawText));
+    lines.push('\t\t</Item>');
+  }
+  lines.push('\t\t<ItemSet id="1" title="Default" useSecondWeaponSet="false">');
+  for (const [slotName, itemId] of Object.entries(gear.slotMap)) {
+    lines.push(`\t\t\t<Slot name="${escAttr(slotName)}" itemId="${itemId}"/>`);
+  }
+  lines.push('\t\t</ItemSet>');
   lines.push('\t</Items>');
 
   lines.push('\t<Config activeConfigSet="1">');
   lines.push('\t\t<ConfigSet id="1" title="Default"/>');
   lines.push('\t</Config>');
 
+  const mainGems = skills.groups[0]?.gems.map((g) => g.gem.name).join(' - ') ?? skills.mainSkill.name;
   const notes = [
     title,
     `Seed: ${options.seed}`,
     `Mode: ${options.leagueMode.toUpperCase()} / ${options.economy.toUpperCase()} | Level ${options.level}`,
     `Class: ${classData.name} (${ascendancy.name})`,
-    `Style: ${damageStyle.toUpperCase()} | Defense: ${defenseStyle.toUpperCase()}`,
+    `Style: ${damageStyle.toUpperCase()} | Defense: ${defenseStyle.toUpperCase()} | Weapon: ${skills.weaponSetup}`,
+    `Main Setup: ${mainGems}`,
+    `Spirit: ${skills.spiritUsed}/${skills.spiritBudget}`,
     `Passive Points: ${tree.pointsUsed}/${tree.pointsBudget} | Ascendancy: ${tree.ascPointsUsed}/${treeData.points.ascendancyPoints}`,
-    `Attributes (base + tree): ${tree.attributes.str} Str / ${tree.attributes.dex} Dex / ${tree.attributes.int} Int`,
-    `Attribute Nodes: ${tree.strNodes.length} Str / ${tree.dexNodes.length} Dex / ${tree.intNodes.length} Int`,
+    `Attributes (base + tree + gear): ${gear.attributes.str} Str / ${gear.attributes.dex} Dex / ${gear.attributes.int} Int`,
+    `Est. Resists (after -60% campaign): ${gear.resists.fire}% Fire / ${gear.resists.cold}% Cold / ${gear.resists.lightning}% Lightning / ${gear.resists.chaos}% Chaos`,
     `Keystones: ${tree.summary.keystones.length ? tree.summary.keystones.join(', ') : 'None'}`,
-    `Note: Milestone 1 exports the passive tree, ascendancy, and attribute node choices.`,
   ].join('\n');
   lines.push(`\t<Notes>${escText(notes)}</Notes>`);
 

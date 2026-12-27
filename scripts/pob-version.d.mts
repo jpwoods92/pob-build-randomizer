@@ -29,6 +29,11 @@ export interface LocalPoe2DataSnapshot {
   targetVersion: string;
   nodes: number;
   classes: number;
+  gems: number;
+  bases: number;
+  mods: number;
+  runes: number;
+  uniques: number;
 }
 
 export function parseGameVersionsLua(src: string): ParsedTreeVersion;

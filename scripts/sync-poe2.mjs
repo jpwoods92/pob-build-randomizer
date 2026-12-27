@@ -48,3 +48,8 @@ console.log(`Tree version : ${before.version} (${before.display}) -> ${after.ver
 console.log(`Target ver   : ${before.targetVersion} -> ${after.targetVersion}`);
 console.log(`Passive nodes: ${formatDelta(before.nodes, after.nodes)}`);
 console.log(`Classes      : ${formatDelta(before.classes, after.classes)}`);
+console.log(`Gems         : ${formatDelta(before.gems, after.gems)}`);
+console.log(`Item bases   : ${formatDelta(before.bases, after.bases)}`);
+console.log(`Mod entries  : ${formatDelta(before.mods, after.mods)}`);
+console.log(`Runes/Cores  : ${formatDelta(before.runes, after.runes)}`);
+console.log(`Uniques      : ${formatDelta(before.uniques, after.uniques)}`);

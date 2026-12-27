@@ -200,6 +200,36 @@ body {
   line-height: 1.45;
 }
 
+.poe2-spirit-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  font-size: 0.85rem;
+}
+
+.item-runes {
+  border-top: 1px solid var(--border);
+  padding-top: 5px;
+  font-size: 0.7rem;
+  line-height: 1.32;
+  color: var(--crafted-fg);
+}
+
+.item-rune {
+  font-weight: 600;
+}
+
+.poe2-flasks-charms {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  gap: 8px;
+  width: 100%;
+  margin: 2px auto 0;
+}
+
 .dash-loading {
   text-align: center;
   padding: 36px 20px;
@@ -2620,7 +2650,7 @@ input[type="range"] {
   }
 
   .layout.is-poe2 .mobile-bottom-nav {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 
   .mobile-nav-btn {

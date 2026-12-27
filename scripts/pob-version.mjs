@@ -109,23 +109,32 @@ export function parsePoe2GameVersionsLua(src) {
 }
 
 export function readLocalPoe2DataSnapshot(root) {
-  const treePath = join(root, 'src/data/poe2/tree.json');
-  if (!existsSync(treePath)) {
-    return {
-      version: 'unknown',
-      display: 'unknown',
-      targetVersion: 'unknown',
-      nodes: 0,
-      classes: 0,
-    };
-  }
-  const tree = JSON.parse(readFileSync(treePath, 'utf8'));
+  const dataDir = join(root, 'src/data/poe2');
+  const readJson = (name) => {
+    const p = join(dataDir, name);
+    if (!existsSync(p)) return null;
+    return JSON.parse(readFileSync(p, 'utf8'));
+  };
+
+  const tree = readJson('tree.json');
+  const gems = readJson('gems.json');
+  const bases = readJson('bases.json');
+  const mods = readJson('mods.json');
+  const uniques = readJson('uniques.json');
   const version = tree?.version ?? 'unknown';
+
   return {
     version,
     display: tree?.display ?? (version === 'unknown' ? 'unknown' : version.replace(/_/g, '.')),
     targetVersion: tree?.targetVersion ?? 'unknown',
     nodes: tree?.nodes ? Object.keys(tree.nodes).length : 0,
     classes: Array.isArray(tree?.classes) ? tree.classes.length : 0,
+    gems: Array.isArray(gems) ? gems.length : 0,
+    bases: bases ? Object.keys(bases).length : 0,
+    mods: mods
+      ? (mods.item?.length ?? 0) + (mods.flask?.length ?? 0) + (mods.charm?.length ?? 0) + (mods.jewel?.length ?? 0)
+      : 0,
+    runes: mods?.runes?.length ?? 0,
+    uniques: Array.isArray(uniques) ? uniques.length : 0,
   };
 }
